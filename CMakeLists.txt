@@ -10,18 +10,52 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
 find_package(PkgConfig REQUIRED)
+find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
+
 pkg_check_modules(WLROOTS REQUIRED IMPORTED_TARGET wlroots-0.20)
 pkg_check_modules(WAYLAND_SERVER REQUIRED IMPORTED_TARGET wayland-server)
+pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
 pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
 pkg_check_modules(PIXMAN REQUIRED IMPORTED_TARGET pixman-1)
 
+set(LAYER_SHELL_XML "${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-layer-shell-unstable-v1.xml")
+set(LAYER_SHELL_PROTOCOL_H "${CMAKE_CURRENT_BINARY_DIR}/wlr-layer-shell-unstable-v1-protocol.h")
+
+set(FOREIGN_TOPLEVEL_XML "${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-foreign-toplevel-management-unstable-v1.xml")
+set(FOREIGN_TOPLEVEL_CLIENT_H "${CMAKE_CURRENT_BINARY_DIR}/wlr-foreign-toplevel-management-unstable-v1-client-protocol.h")
+set(FOREIGN_TOPLEVEL_CLIENT_C "${CMAKE_CURRENT_BINARY_DIR}/wlr-foreign-toplevel-management-unstable-v1-client-protocol.c")
+
+add_custom_command(
+    OUTPUT "${LAYER_SHELL_PROTOCOL_H}"
+    COMMAND "${WAYLAND_SCANNER}" server-header "${LAYER_SHELL_XML}" "${LAYER_SHELL_PROTOCOL_H}"
+    DEPENDS "${LAYER_SHELL_XML}"
+    COMMENT "Gerando wlr-layer-shell-unstable-v1-protocol.h"
+)
+
+add_custom_command(
+    OUTPUT "${FOREIGN_TOPLEVEL_CLIENT_H}"
+    COMMAND "${WAYLAND_SCANNER}" client-header "${FOREIGN_TOPLEVEL_XML}" "${FOREIGN_TOPLEVEL_CLIENT_H}"
+    DEPENDS "${FOREIGN_TOPLEVEL_XML}"
+    COMMENT "Gerando wlr-foreign-toplevel-management-unstable-v1-client-protocol.h"
+)
+
+add_custom_command(
+    OUTPUT "${FOREIGN_TOPLEVEL_CLIENT_C}"
+    COMMAND "${WAYLAND_SCANNER}" private-code "${FOREIGN_TOPLEVEL_XML}" "${FOREIGN_TOPLEVEL_CLIENT_C}"
+    DEPENDS "${FOREIGN_TOPLEVEL_XML}"
+    COMMENT "Gerando wlr-foreign-toplevel-management-unstable-v1-client-protocol.c"
+)
+
 add_library(agildo_wlr_bridge STATIC
     src/wlr_bridge.c
+    "${LAYER_SHELL_PROTOCOL_H}"
 )
 
 target_include_directories(agildo_wlr_bridge
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
+    PRIVATE
+        ${CMAKE_CURRENT_BINARY_DIR}
 )
 
 target_compile_definitions(agildo_wlr_bridge
@@ -59,4 +93,27 @@ target_compile_options(agildo-compositor
 target_link_libraries(agildo-compositor
     PRIVATE
         agildo_wlr_bridge
+)
+
+add_executable(agildo-foreign-test
+    tests/foreign_toplevel_test.c
+    "${FOREIGN_TOPLEVEL_CLIENT_H}"
+    "${FOREIGN_TOPLEVEL_CLIENT_C}"
+)
+
+target_include_directories(agildo-foreign-test
+    PRIVATE
+        ${CMAKE_CURRENT_BINARY_DIR}
+)
+
+target_compile_options(agildo-foreign-test
+    PRIVATE
+        -Wall
+        -Wextra
+        -Wno-unused-parameter
+)
+
+target_link_libraries(agildo-foreign-test
+    PRIVATE
+        PkgConfig::WAYLAND_CLIENT
 )

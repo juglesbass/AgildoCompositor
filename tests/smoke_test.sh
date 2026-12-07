@@ -14,9 +14,10 @@ fi
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 BIN="${ROOT_DIR}/build/agildo-compositor"
+FOREIGN_TEST="${ROOT_DIR}/build/agildo-foreign-test"
 
-if [[ ! -x "$BIN" ]]; then
-    echo "ERRO: Binario nao encontrado em $BIN" >&2
+if [[ ! -x "$BIN" ]] || [[ ! -x "$FOREIGN_TEST" ]]; then
+    echo "ERRO: Binario de teste nao encontrado em ${ROOT_DIR}/build" >&2
     exit 1
 fi
 
@@ -81,6 +82,26 @@ if [[ -z "$SOCKET_NAME" ]]; then
     exit 1
 fi
 echo "[smoke] Compositor ativo em WAYLAND_DISPLAY=${SOCKET_NAME}"
+
+# Fase 2: valida exposicao dos globais necessarios para a AgildoDock / Qt6
+if ! command -v wayland-info >/dev/null 2>&1; then
+    echo "ERRO: wayland-info nao encontrado para validar globais Wayland." >&2
+    exit 1
+fi
+
+WINFO="$(WAYLAND_DISPLAY="$SOCKET_NAME" timeout 3 wayland-info)"
+for iface in \
+    zwlr_layer_shell_v1 \
+    zwlr_foreign_toplevel_manager_v1 \
+    zwlr_output_manager_v1 \
+    zxdg_output_manager_v1; do
+    if ! printf '%s\n' "$WINFO" | grep -q "interface: '${iface}'"; then
+        echo "ERRO: Global Wayland ausente: ${iface}" >&2
+        printf '%s\n' "$WINFO" >&2
+        exit 1
+    fi
+done
+echo "[smoke] PASS: Globais Fase 2 expostos (layer_shell, foreign_toplevel, output_manager, xdg_output)"
 
 # Teste de clipboard host -> nested (sem alterar o clipboard do host)
 if [[ "$MODE" == "nested" ]] && command -v wl-paste >/dev/null 2>&1; then
@@ -162,6 +183,22 @@ printf 'alt+m\n' > "$FIFO"
 wait_for_log '\[agildo:restore\] id=2 maximized=0' 30
 wait_for_log '\[agildo:geometry\] id=2 pos=\(68,68\) size=.* maximized=0' 40
 echo "[smoke] PASS: Janela id=2 restaurada para geometria anterior (68,68)"
+step_pause
+
+# 3b. Ciclo completo minimizar/restaurar via xdg_toplevel e foreign_toplevel (sem destruir janela)
+WAYLAND_DISPLAY="$SOCKET_NAME" timeout 10s "$FOREIGN_TEST" --title AgildoTest2 --fifo "$FIFO"
+wait_for_log '\[agildo:foreign\] bind zwlr_foreign_toplevel_manager_v1' 20
+wait_for_log '\[agildo:foreign\] set_rectangle id=2 rect=\(100,650 48x48\)' 20
+wait_for_log '\[agildo:xdg\] request_minimize id=2' 20
+wait_for_log '\[agildo:foreign\] request_activate id=2 .* was_minimized=1' 20
+wait_for_log '\[agildo:foreign\] request_minimize id=2 .* minimized=1' 20
+wait_for_log '\[agildo:foreign\] request_minimize id=2 .* minimized=0' 20
+if grep -Eq '\[agildo:(unmap|destroy)\] id=2' "$LOG"; then
+    echo "ERRO: Janela id=2 foi fechada/unmapped durante o ciclo de minimizar/restaurar!" >&2
+    cat "$LOG" >&2
+    exit 1
+fi
+echo "[smoke] PASS: Minimizar e restaurar id=2 preservando handle/app_id (xdg + foreign_toplevel)"
 step_pause
 
 # 4. Maximizacao iniciada pelo proprio cliente (foot --maximized)
