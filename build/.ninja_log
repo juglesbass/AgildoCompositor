@@ -20,3 +20,6 @@
 44	65	1796652742906540211	agildo-foreign-test	69c83f760a09684c
 2	293	1796653592380321491	CMakeFiles/agildo-compositor.dir/src/compositor.cpp.o	8cdaecd936350082
 293	377	1796653592671320663	agildo-compositor	b7b7bf0523de7e5a
+9	230	1796654650544756133	CMakeFiles/agildo_wlr_bridge.dir/src/wlr_bridge.c.o	816c04f6854004c
+230	325	1796654650765755329	libagildo_wlr_bridge.a	b47f020f795e91ea
+325	411	1796654650860754984	agildo-compositor	b7b7bf0523de7e5a

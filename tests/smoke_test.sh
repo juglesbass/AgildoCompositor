@@ -188,7 +188,7 @@ step_pause
 # 3b. Ciclo completo minimizar/restaurar via xdg_toplevel e foreign_toplevel (sem destruir janela)
 WAYLAND_DISPLAY="$SOCKET_NAME" timeout 10s "$FOREIGN_TEST" --title AgildoTest2 --fifo "$FIFO"
 wait_for_log '\[agildo:foreign\] bind zwlr_foreign_toplevel_manager_v1' 20
-wait_for_log '\[agildo:foreign\] set_rectangle id=2 rect=\(100,650 48x48\)' 20
+wait_for_log '\[agildo:foreign\] set_rectangle id=2 rect=\(100,650 48x48\) layout=\(100,650 48x48\)' 20
 wait_for_log '\[agildo:xdg\] request_minimize id=2' 20
 wait_for_log '\[agildo:foreign\] request_activate id=2 .* was_minimized=1' 20
 wait_for_log '\[agildo:foreign\] request_minimize id=2 .* minimized=1' 20

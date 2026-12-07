@@ -189,6 +189,9 @@ struct AgildoToplevel {
     bool minimized;
     bool has_saved_geometry;
     struct wlr_box saved_geometry;
+    bool has_minimize_target;
+    struct wlr_box minimize_target_local;
+    struct wlr_box minimize_target;
     int last_logged_width;
     int last_logged_height;
 
@@ -1867,12 +1870,66 @@ static void foreign_handle_set_rectangle(struct wl_listener *listener, void *dat
     struct AgildoToplevel *toplevel =
         wl_container_of(listener, toplevel, foreign_set_rectangle);
     struct wlr_foreign_toplevel_handle_v1_set_rectangle_event *event = data;
+
+    if (event->width <= 0 || event->height <= 0) {
+        toplevel->has_minimize_target = false;
+        toplevel->minimize_target_local = (struct wlr_box){0};
+        toplevel->minimize_target = (struct wlr_box){0};
+        wlr_log(WLR_DEBUG, "[agildo:foreign] set_rectangle id=%u cleared", toplevel->id);
+        return;
+    }
+
+    toplevel->minimize_target_local = (struct wlr_box){
+        .x = event->x,
+        .y = event->y,
+        .width = event->width,
+        .height = event->height,
+    };
+
+    int layout_x = event->x;
+    int layout_y = event->y;
+    if (event->surface != NULL) {
+        struct wlr_layer_surface_v1 *layer_surface =
+            wlr_layer_surface_v1_try_from_wlr_surface(event->surface);
+        if (layer_surface != NULL && layer_surface->data != NULL) {
+            struct AgildoLayerSurface *layer = layer_surface->data;
+            if (layer->scene_layer != NULL) {
+                layout_x += layer->scene_layer->tree->node.x;
+                layout_y += layer->scene_layer->tree->node.y;
+            }
+        } else {
+            struct wlr_xdg_surface *xdg_surface =
+                wlr_xdg_surface_try_from_wlr_surface(event->surface);
+            if (xdg_surface != NULL && xdg_surface->data != NULL) {
+                struct wlr_scene_tree *tree = xdg_surface->data;
+                int nx = 0;
+                int ny = 0;
+                if (wlr_scene_node_coords(&tree->node, &nx, &ny)) {
+                    layout_x += nx;
+                    layout_y += ny;
+                }
+            }
+        }
+    }
+
+    toplevel->minimize_target = (struct wlr_box){
+        .x = layout_x,
+        .y = layout_y,
+        .width = event->width,
+        .height = event->height,
+    };
+    toplevel->has_minimize_target = true;
+
     wlr_log(
         WLR_DEBUG,
-        "[agildo:foreign] set_rectangle id=%u rect=(%d,%d %dx%d)",
+        "[agildo:foreign] set_rectangle id=%u rect=(%d,%d %dx%d) layout=(%d,%d %dx%d)",
         toplevel->id,
         event->x,
         event->y,
+        event->width,
+        event->height,
+        layout_x,
+        layout_y,
         event->width,
         event->height
     );
@@ -2052,6 +2109,7 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
         toplevel->mapped = false;
     }
     toplevel->minimized = false;
+    toplevel->has_minimize_target = false;
     update_toplevel_backdrop(toplevel);
 
     bool was_focused = (server->focused_toplevel == toplevel) ||
