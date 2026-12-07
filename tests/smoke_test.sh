@@ -65,17 +65,29 @@ step_pause() {
     fi
 }
 
+WALLPAPER_ARG="/usr/share/wallpapers/cachyos-wallpapers/Abstract.png"
+if [[ ! -f "$WALLPAPER_ARG" ]]; then
+    WALLPAPER_ARG="${TMP_DIR}/wall.ppm"
+    python3 -c '
+with open("'"$WALLPAPER_ARG"'", "wb") as f:
+    f.write(b"P6\n16 16\n255\n" + b"\x20\x40\x80" * (16 * 16))
+'
+fi
+
 echo "[smoke] Iniciando compositor em modo ${MODE}..."
 if [[ "$MODE" == "headless" ]]; then
     WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 \
-        timeout -k 2 20s "$BIN" -d --control-fifo "$FIFO" >"$LOG" 2>&1 &
+        timeout -k 2 20s "$BIN" -d --wallpaper "$WALLPAPER_ARG" --control-fifo "$FIFO" >"$LOG" 2>&1 &
     COMP_PID=$!
 else
-    timeout -k 2 20s "$BIN" -d --control-fifo "$FIFO" >"$LOG" 2>&1 &
+    timeout -k 2 20s "$BIN" -d --wallpaper "$WALLPAPER_ARG" --control-fifo "$FIFO" >"$LOG" 2>&1 &
     COMP_PID=$!
 fi
 
 wait_for_log 'WAYLAND_DISPLAY=wayland-' 50
+wait_for_log '\[agildo:wallpaper\] loaded ' 20
+wait_for_log '\[agildo:wallpaper\] output=' 20
+echo "[smoke] PASS: Wallpaper nativo carregado e ajustado ao output"
 SOCKET_NAME="$(sed -n 's/.*WAYLAND_DISPLAY=\([^[:space:]]*\).*/\1/p' "$LOG" | head -n1)"
 if [[ -z "$SOCKET_NAME" ]]; then
     echo "ERRO: Nao foi possivel extrair WAYLAND_DISPLAY do log." >&2
@@ -94,7 +106,8 @@ for iface in \
     zwlr_layer_shell_v1 \
     zwlr_foreign_toplevel_manager_v1 \
     zwlr_output_manager_v1 \
-    zxdg_output_manager_v1; do
+    zxdg_output_manager_v1 \
+    agildo_shell_v1; do
     if ! printf '%s\n' "$WINFO" | grep -q "interface: '${iface}'"; then
         echo "ERRO: Global Wayland ausente: ${iface}" >&2
         printf '%s\n' "$WINFO" >&2
@@ -185,12 +198,23 @@ wait_for_log '\[agildo:geometry\] id=2 pos=\(68,68\) size=.* maximized=0' 40
 echo "[smoke] PASS: Janela id=2 restaurada para geometria anterior (68,68)"
 step_pause
 
-# 3b. Ciclo completo minimizar/restaurar via xdg_toplevel e foreign_toplevel (sem destruir janela)
-WAYLAND_DISPLAY="$SOCKET_NAME" timeout 10s "$FOREIGN_TEST" --title AgildoTest2 --fifo "$FIFO"
+# 3b. Protocolo agildo_shell_v1 (foco, colisao fisica, oclusao) + minimizar/restaurar com animacao
+WAYLAND_DISPLAY="$SOCKET_NAME" timeout 15s "$FOREIGN_TEST" --title AgildoTest2 --fifo "$FIFO"
+wait_for_log '\[agildo:shell\] bind agildo_shell_v1' 20
+wait_for_log '\[agildo:shell\] focused id=2 pid=[1-9][0-9]* app_id=.foot.' 20
+wait_for_log '\[agildo:shell\] set_dock_geometry layout=\(0,660 1280x60\) edge=0 mode=0' 20
+wait_for_log '\[agildo:collision\] id=2 clamped=\(100,650\)' 20
+wait_for_log '\[agildo:occlusion\] occluded=1' 20
+wait_for_log '\[agildo:occlusion\] occluded=0' 20
 wait_for_log '\[agildo:foreign\] bind zwlr_foreign_toplevel_manager_v1' 20
 wait_for_log '\[agildo:foreign\] set_rectangle id=2 rect=\(100,650 48x48\) layout=\(100,650 48x48\)' 20
 wait_for_log '\[agildo:xdg\] request_minimize id=2' 20
+wait_for_log '\[agildo:thumb\] id=2 size=[0-9]+x[0-9]+ force=1' 20
+wait_for_log '\[agildo:anim\] id=2 type=minimize start' 20
+wait_for_log '\[agildo:anim\] id=2 type=minimize done' 30
 wait_for_log '\[agildo:foreign\] request_activate id=2 .* was_minimized=1' 20
+wait_for_log '\[agildo:anim\] id=2 type=restore start' 20
+wait_for_log '\[agildo:anim\] id=2 type=restore done' 30
 wait_for_log '\[agildo:foreign\] request_minimize id=2 .* minimized=1' 20
 wait_for_log '\[agildo:foreign\] request_minimize id=2 .* minimized=0' 20
 if grep -Eq '\[agildo:(unmap|destroy)\] id=2' "$LOG"; then
@@ -198,7 +222,7 @@ if grep -Eq '\[agildo:(unmap|destroy)\] id=2' "$LOG"; then
     cat "$LOG" >&2
     exit 1
 fi
-echo "[smoke] PASS: Minimizar e restaurar id=2 preservando handle/app_id (xdg + foreign_toplevel)"
+echo "[smoke] PASS: agildo_shell_v1 (foco, colisao, oclusao) + animacao VSync minimizar/restaurar"
 step_pause
 
 # 4. Maximizacao iniciada pelo proprio cliente (foot --maximized)

@@ -16,6 +16,7 @@ typedef struct AgildoConfig {
     const char *xkb_variant;
     const char *xkb_options;
     const char *control_fifo;
+    const char *wallpaper_path;
     int32_t repeat_rate;
     int32_t repeat_delay;
     bool debug_logging;

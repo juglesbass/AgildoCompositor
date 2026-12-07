@@ -47,16 +47,26 @@ cmake_ninja_workdir = /home/agildo/AgildoCompositor/build/
 #############################################
 # Order-only phony target for agildo_wlr_bridge
 
-build cmake_object_order_depends_target_agildo_wlr_bridge: phony || wlr-layer-shell-unstable-v1-protocol.h
+build cmake_object_order_depends_target_agildo_wlr_bridge: phony || agildo-shell-v1-protocol.c agildo-shell-v1-protocol.h wlr-layer-shell-unstable-v1-protocol.h
 
 build CMakeFiles/agildo_wlr_bridge.dir/src/wlr_bridge.c.o: C_COMPILER__agildo_wlr_bridge_unscanned_Debug /home/agildo/AgildoCompositor/src/wlr_bridge.c || cmake_object_order_depends_target_agildo_wlr_bridge
   CONFIG = Debug
-  DEFINES = -DWLR_USE_UNSTABLE -D_POSIX_C_SOURCE=200809L
+  DEFINES = -DWLR_USE_UNSTABLE -D_GNU_SOURCE -D_POSIX_C_SOURCE=200809L
   DEP_FILE = CMakeFiles/agildo_wlr_bridge.dir/src/wlr_bridge.c.o.d
-  FLAGS = -g -std=c11 -Wall -Wextra -Wno-unused-parameter
-  INCLUDES = -I/home/agildo/AgildoCompositor/include -I/home/agildo/AgildoCompositor/build -isystem /usr/include/wlroots-0.20 -isystem /usr/include/pixman-1 -isystem /usr/include/libdrm
+  FLAGS = -g -std=c11 -Wall -Wextra -Wno-unused-parameter -DWITH_GZFILEOP -pthread
+  INCLUDES = -I/home/agildo/AgildoCompositor/include -I/home/agildo/AgildoCompositor/build -isystem /usr/include/wlroots-0.20 -isystem /usr/include/pixman-1 -isystem /usr/include/libdrm -isystem /usr/include/gdk-pixbuf-2.0 -isystem /usr/include/glycin-2 -isystem /usr/include/freetype2 -isystem /usr/include/libpng16 -isystem /usr/include/glib-2.0 -isystem /usr/lib/glib-2.0/include -isystem /usr/include/libmount -isystem /usr/include/blkid -isystem /usr/include/sysprof-6
   OBJECT_DIR = CMakeFiles/agildo_wlr_bridge.dir
   OBJECT_FILE_DIR = CMakeFiles/agildo_wlr_bridge.dir/src
+  TARGET_SUPPORT_DIR = CMakeFiles/agildo_wlr_bridge.dir
+
+build CMakeFiles/agildo_wlr_bridge.dir/agildo-shell-v1-protocol.c.o: C_COMPILER__agildo_wlr_bridge_unscanned_Debug /home/agildo/AgildoCompositor/build/agildo-shell-v1-protocol.c || cmake_object_order_depends_target_agildo_wlr_bridge
+  CONFIG = Debug
+  DEFINES = -DWLR_USE_UNSTABLE -D_GNU_SOURCE -D_POSIX_C_SOURCE=200809L
+  DEP_FILE = CMakeFiles/agildo_wlr_bridge.dir/agildo-shell-v1-protocol.c.o.d
+  FLAGS = -g -std=c11 -Wall -Wextra -Wno-unused-parameter -DWITH_GZFILEOP -pthread
+  INCLUDES = -I/home/agildo/AgildoCompositor/include -I/home/agildo/AgildoCompositor/build -isystem /usr/include/wlroots-0.20 -isystem /usr/include/pixman-1 -isystem /usr/include/libdrm -isystem /usr/include/gdk-pixbuf-2.0 -isystem /usr/include/glycin-2 -isystem /usr/include/freetype2 -isystem /usr/include/libpng16 -isystem /usr/include/glib-2.0 -isystem /usr/lib/glib-2.0/include -isystem /usr/include/libmount -isystem /usr/include/blkid -isystem /usr/include/sysprof-6
+  OBJECT_DIR = CMakeFiles/agildo_wlr_bridge.dir
+  OBJECT_FILE_DIR = CMakeFiles/agildo_wlr_bridge.dir
   TARGET_SUPPORT_DIR = CMakeFiles/agildo_wlr_bridge.dir
 
 
@@ -67,7 +77,7 @@ build CMakeFiles/agildo_wlr_bridge.dir/src/wlr_bridge.c.o: C_COMPILER__agildo_wl
 #############################################
 # Link the static library libagildo_wlr_bridge.a
 
-build libagildo_wlr_bridge.a: C_STATIC_LIBRARY_LINKER__agildo_wlr_bridge_Debug CMakeFiles/agildo_wlr_bridge.dir/src/wlr_bridge.c.o
+build libagildo_wlr_bridge.a: C_STATIC_LIBRARY_LINKER__agildo_wlr_bridge_Debug CMakeFiles/agildo_wlr_bridge.dir/src/wlr_bridge.c.o CMakeFiles/agildo_wlr_bridge.dir/agildo-shell-v1-protocol.c.o
   CONFIG = Debug
   LANGUAGE_COMPILE_FLAGS = -g
   OBJECT_DIR = CMakeFiles/agildo_wlr_bridge.dir
@@ -112,12 +122,12 @@ build CMakeFiles/agildo-compositor.dir/src/compositor.cpp.o: CXX_COMPILER__agild
 #############################################
 # Link the executable agildo-compositor
 
-build agildo-compositor: CXX_EXECUTABLE_LINKER__agildo-compositor_Debug CMakeFiles/agildo-compositor.dir/src/main.cpp.o CMakeFiles/agildo-compositor.dir/src/compositor.cpp.o | libagildo_wlr_bridge.a /usr/lib/libwlroots-0.20.so /usr/lib/libwayland-server.so /usr/lib/libm.so /usr/lib/libxkbcommon.so /usr/lib/libpixman-1.so || libagildo_wlr_bridge.a
+build agildo-compositor: CXX_EXECUTABLE_LINKER__agildo-compositor_Debug CMakeFiles/agildo-compositor.dir/src/main.cpp.o CMakeFiles/agildo-compositor.dir/src/compositor.cpp.o | libagildo_wlr_bridge.a /usr/lib/libwlroots-0.20.so /usr/lib/libwayland-server.so /usr/lib/libm.so /usr/lib/libxkbcommon.so /usr/lib/libpixman-1.so /usr/lib/libgdk_pixbuf-2.0.so /usr/lib/libgobject-2.0.so /usr/lib/libglib-2.0.so /usr/lib/libdrm.so || libagildo_wlr_bridge.a
   CONFIG = Debug
   DEP_FILE = CMakeFiles/agildo-compositor.dir/link.d
   FLAGS = -g
   LINK_FLAGS = -Wl,--dependency-file=CMakeFiles/agildo-compositor.dir/link.d
-  LINK_LIBRARIES = libagildo_wlr_bridge.a  /usr/lib/libwlroots-0.20.so  /usr/lib/libwayland-server.so  -lm  /usr/lib/libxkbcommon.so  /usr/lib/libpixman-1.so
+  LINK_LIBRARIES = libagildo_wlr_bridge.a  /usr/lib/libwlroots-0.20.so  /usr/lib/libwayland-server.so  -lm  /usr/lib/libxkbcommon.so  /usr/lib/libpixman-1.so  /usr/lib/libgdk_pixbuf-2.0.so  /usr/lib/libgobject-2.0.so  /usr/lib/libglib-2.0.so  /usr/lib/libdrm.so  -lm
   OBJECT_DIR = CMakeFiles/agildo-compositor.dir
   POST_BUILD = :
   PRE_LINK = :
@@ -132,7 +142,7 @@ build agildo-compositor: CXX_EXECUTABLE_LINKER__agildo-compositor_Debug CMakeFil
 #############################################
 # Order-only phony target for agildo-foreign-test
 
-build cmake_object_order_depends_target_agildo-foreign-test: phony || wlr-foreign-toplevel-management-unstable-v1-client-protocol.c wlr-foreign-toplevel-management-unstable-v1-client-protocol.h
+build cmake_object_order_depends_target_agildo-foreign-test: phony || agildo-shell-v1-client-protocol.h agildo-shell-v1-protocol.c wlr-foreign-toplevel-management-unstable-v1-client-protocol.c wlr-foreign-toplevel-management-unstable-v1-client-protocol.h
 
 build CMakeFiles/agildo-foreign-test.dir/tests/foreign_toplevel_test.c.o: C_COMPILER__agildo-foreign-test_unscanned_Debug /home/agildo/AgildoCompositor/tests/foreign_toplevel_test.c || cmake_object_order_depends_target_agildo-foreign-test
   CONFIG = Debug
@@ -152,6 +162,15 @@ build CMakeFiles/agildo-foreign-test.dir/wlr-foreign-toplevel-management-unstabl
   OBJECT_FILE_DIR = CMakeFiles/agildo-foreign-test.dir
   TARGET_SUPPORT_DIR = CMakeFiles/agildo-foreign-test.dir
 
+build CMakeFiles/agildo-foreign-test.dir/agildo-shell-v1-protocol.c.o: C_COMPILER__agildo-foreign-test_unscanned_Debug /home/agildo/AgildoCompositor/build/agildo-shell-v1-protocol.c || cmake_object_order_depends_target_agildo-foreign-test
+  CONFIG = Debug
+  DEP_FILE = CMakeFiles/agildo-foreign-test.dir/agildo-shell-v1-protocol.c.o.d
+  FLAGS = -g -std=c11 -Wall -Wextra -Wno-unused-parameter
+  INCLUDES = -I/home/agildo/AgildoCompositor/build
+  OBJECT_DIR = CMakeFiles/agildo-foreign-test.dir
+  OBJECT_FILE_DIR = CMakeFiles/agildo-foreign-test.dir
+  TARGET_SUPPORT_DIR = CMakeFiles/agildo-foreign-test.dir
+
 
 # =============================================================================
 # Link build statements for EXECUTABLE target agildo-foreign-test
@@ -160,7 +179,7 @@ build CMakeFiles/agildo-foreign-test.dir/wlr-foreign-toplevel-management-unstabl
 #############################################
 # Link the executable agildo-foreign-test
 
-build agildo-foreign-test: C_EXECUTABLE_LINKER__agildo-foreign-test_Debug CMakeFiles/agildo-foreign-test.dir/tests/foreign_toplevel_test.c.o CMakeFiles/agildo-foreign-test.dir/wlr-foreign-toplevel-management-unstable-v1-client-protocol.c.o | /usr/lib/libwayland-client.so /usr/lib/libm.so
+build agildo-foreign-test: C_EXECUTABLE_LINKER__agildo-foreign-test_Debug CMakeFiles/agildo-foreign-test.dir/tests/foreign_toplevel_test.c.o CMakeFiles/agildo-foreign-test.dir/wlr-foreign-toplevel-management-unstable-v1-client-protocol.c.o CMakeFiles/agildo-foreign-test.dir/agildo-shell-v1-protocol.c.o | /usr/lib/libwayland-client.so /usr/lib/libm.so
   CONFIG = Debug
   DEP_FILE = CMakeFiles/agildo-foreign-test.dir/link.d
   FLAGS = -g
@@ -208,6 +227,24 @@ build wlr-layer-shell-unstable-v1-protocol.h | ${cmake_ninja_workdir}wlr-layer-s
 
 
 #############################################
+# Custom command for agildo-shell-v1-protocol.h
+
+build agildo-shell-v1-protocol.h | ${cmake_ninja_workdir}agildo-shell-v1-protocol.h: CUSTOM_COMMAND /home/agildo/AgildoCompositor/protocols/agildo-shell-v1.xml
+  COMMAND = cd /home/agildo/AgildoCompositor/build && /usr/bin/wayland-scanner server-header /home/agildo/AgildoCompositor/protocols/agildo-shell-v1.xml /home/agildo/AgildoCompositor/build/agildo-shell-v1-protocol.h
+  DESC = Gerando agildo-shell-v1-protocol.h
+  restat = 1
+
+
+#############################################
+# Custom command for agildo-shell-v1-protocol.c
+
+build agildo-shell-v1-protocol.c | ${cmake_ninja_workdir}agildo-shell-v1-protocol.c: CUSTOM_COMMAND /home/agildo/AgildoCompositor/protocols/agildo-shell-v1.xml
+  COMMAND = cd /home/agildo/AgildoCompositor/build && /usr/bin/wayland-scanner private-code /home/agildo/AgildoCompositor/protocols/agildo-shell-v1.xml /home/agildo/AgildoCompositor/build/agildo-shell-v1-protocol.c
+  DESC = Gerando agildo-shell-v1-protocol.c
+  restat = 1
+
+
+#############################################
 # Custom command for wlr-foreign-toplevel-management-unstable-v1-client-protocol.h
 
 build wlr-foreign-toplevel-management-unstable-v1-client-protocol.h | ${cmake_ninja_workdir}wlr-foreign-toplevel-management-unstable-v1-client-protocol.h: CUSTOM_COMMAND /home/agildo/AgildoCompositor/protocols/wlr-foreign-toplevel-management-unstable-v1.xml
@@ -222,6 +259,15 @@ build wlr-foreign-toplevel-management-unstable-v1-client-protocol.h | ${cmake_ni
 build wlr-foreign-toplevel-management-unstable-v1-client-protocol.c | ${cmake_ninja_workdir}wlr-foreign-toplevel-management-unstable-v1-client-protocol.c: CUSTOM_COMMAND /home/agildo/AgildoCompositor/protocols/wlr-foreign-toplevel-management-unstable-v1.xml
   COMMAND = cd /home/agildo/AgildoCompositor/build && /usr/bin/wayland-scanner private-code /home/agildo/AgildoCompositor/protocols/wlr-foreign-toplevel-management-unstable-v1.xml /home/agildo/AgildoCompositor/build/wlr-foreign-toplevel-management-unstable-v1-client-protocol.c
   DESC = Gerando wlr-foreign-toplevel-management-unstable-v1-client-protocol.c
+  restat = 1
+
+
+#############################################
+# Custom command for agildo-shell-v1-client-protocol.h
+
+build agildo-shell-v1-client-protocol.h | ${cmake_ninja_workdir}agildo-shell-v1-client-protocol.h: CUSTOM_COMMAND /home/agildo/AgildoCompositor/protocols/agildo-shell-v1.xml
+  COMMAND = cd /home/agildo/AgildoCompositor/build && /usr/bin/wayland-scanner client-header /home/agildo/AgildoCompositor/protocols/agildo-shell-v1.xml /home/agildo/AgildoCompositor/build/agildo-shell-v1-client-protocol.h
+  DESC = Gerando agildo-shell-v1-client-protocol.h
   restat = 1
 
 

@@ -255,6 +255,18 @@ PKG_CONFIG_EXECUTABLE:FILEPATH=/usr/bin/pkg-config
 WAYLAND_SCANNER:FILEPATH=/usr/bin/wayland-scanner
 
 //Path to a library.
+pkgcfg_lib_GDK_PIXBUF_gdk_pixbuf-2.0:FILEPATH=/usr/lib/libgdk_pixbuf-2.0.so
+
+//Path to a library.
+pkgcfg_lib_GDK_PIXBUF_glib-2.0:FILEPATH=/usr/lib/libglib-2.0.so
+
+//Path to a library.
+pkgcfg_lib_GDK_PIXBUF_gobject-2.0:FILEPATH=/usr/lib/libgobject-2.0.so
+
+//Path to a library.
+pkgcfg_lib_LIBDRM_drm:FILEPATH=/usr/lib/libdrm.so
+
+//Path to a library.
 pkgcfg_lib_PIXMAN_pixman-1:FILEPATH=/usr/lib/libpixman-1.so
 
 //Path to a library.
@@ -440,6 +452,76 @@ CMAKE_VERBOSE_MAKEFILE-ADVANCED:INTERNAL=1
 CMAKE_WARN_DEPRECATED:INTERNAL=ON
 //Details about finding PkgConfig
 FIND_PACKAGE_MESSAGE_DETAILS_PkgConfig:INTERNAL=[/usr/bin/pkg-config][v3.0.11()]
+GDK_PIXBUF_CFLAGS:INTERNAL=-I/usr/include/gdk-pixbuf-2.0;-I/usr/include/glycin-2;-I/usr/include;-I/usr/include/freetype2;-I/usr/include/libpng16;-I/usr/include/glib-2.0;-I/usr/lib/glib-2.0/include;-DWITH_GZFILEOP;-I/usr/include/libmount;-I/usr/include/blkid;-I/usr/include/sysprof-6;-pthread
+GDK_PIXBUF_CFLAGS_I:INTERNAL=
+GDK_PIXBUF_CFLAGS_OTHER:INTERNAL=-DWITH_GZFILEOP;-pthread
+GDK_PIXBUF_FOUND:INTERNAL=1
+GDK_PIXBUF_INCLUDEDIR:INTERNAL=/usr/include
+GDK_PIXBUF_INCLUDE_DIRS:INTERNAL=/usr/include/gdk-pixbuf-2.0;/usr/include/glycin-2;/usr/include;/usr/include/freetype2;/usr/include/libpng16;/usr/include/glib-2.0;/usr/lib/glib-2.0/include;/usr/include/libmount;/usr/include/blkid;/usr/include/sysprof-6
+GDK_PIXBUF_LDFLAGS:INTERNAL=-L/usr/lib;-lgdk_pixbuf-2.0;-lgobject-2.0;-lglib-2.0
+GDK_PIXBUF_LDFLAGS_OTHER:INTERNAL=
+GDK_PIXBUF_LIBDIR:INTERNAL=/usr/lib
+GDK_PIXBUF_LIBRARIES:INTERNAL=gdk_pixbuf-2.0;gobject-2.0;glib-2.0
+GDK_PIXBUF_LIBRARY_DIRS:INTERNAL=/usr/lib
+GDK_PIXBUF_LIBS:INTERNAL=
+GDK_PIXBUF_LIBS_L:INTERNAL=
+GDK_PIXBUF_LIBS_OTHER:INTERNAL=
+GDK_PIXBUF_LIBS_PATHS:INTERNAL=
+GDK_PIXBUF_MODULE_NAME:INTERNAL=gdk-pixbuf-2.0
+GDK_PIXBUF_PREFIX:INTERNAL=/usr
+GDK_PIXBUF_STATIC_CFLAGS:INTERNAL=-I/usr/include/gdk-pixbuf-2.0;-I/usr/include/glycin-2;-I/usr/include;-I/usr/include/freetype2;-I/usr/include/libpng16;-I/usr/include/glib-2.0;-I/usr/lib/glib-2.0/include;-DWITH_GZFILEOP;-I/usr/include/libmount;-I/usr/include/blkid;-I/usr/include/sysprof-6;-pthread;-DXML_STATIC
+GDK_PIXBUF_STATIC_CFLAGS_I:INTERNAL=
+GDK_PIXBUF_STATIC_CFLAGS_OTHER:INTERNAL=-DWITH_GZFILEOP;-pthread;-DXML_STATIC
+GDK_PIXBUF_STATIC_INCLUDE_DIRS:INTERNAL=/usr/include/gdk-pixbuf-2.0;/usr/include/glycin-2;/usr/include;/usr/include/freetype2;/usr/include/libpng16;/usr/include/glib-2.0;/usr/lib/glib-2.0/include;/usr/include/libmount;/usr/include/blkid;/usr/include/sysprof-6
+GDK_PIXBUF_STATIC_LDFLAGS:INTERNAL=-L/usr/lib;-lgdk_pixbuf-2.0;-lm;-lglycin-2;-lfontconfig;-lm;-lfreetype;-ldl;-lbz2;-lpng16;-lm;-lm;-lbrotlidec;-lbrotlicommon;-lexpat;-lm;-lseccomp;-lgio-2.0;-lgobject-2.0;-lffi;-lgmodule-2.0;-pthread;-lglib-2.0;-latomic;-lm;-lpcre2-8;-pthread;-lpthread;-lz;-lmount;-lblkid;-lsystemd;-lsysprof-capture-4;-Wl,-z,nodelete;-pthread
+GDK_PIXBUF_STATIC_LDFLAGS_OTHER:INTERNAL=-pthread;-pthread;-Wl,-z,nodelete;-pthread
+GDK_PIXBUF_STATIC_LIBDIR:INTERNAL=
+GDK_PIXBUF_STATIC_LIBRARIES:INTERNAL=gdk_pixbuf-2.0;m;glycin-2;fontconfig;m;freetype;dl;bz2;png16;m;m;brotlidec;brotlicommon;expat;m;seccomp;gio-2.0;gobject-2.0;ffi;gmodule-2.0;glib-2.0;atomic;m;pcre2-8;pthread;z;mount;blkid;systemd;sysprof-capture-4
+GDK_PIXBUF_STATIC_LIBRARY_DIRS:INTERNAL=/usr/lib
+GDK_PIXBUF_STATIC_LIBS:INTERNAL=
+GDK_PIXBUF_STATIC_LIBS_L:INTERNAL=
+GDK_PIXBUF_STATIC_LIBS_OTHER:INTERNAL=
+GDK_PIXBUF_STATIC_LIBS_PATHS:INTERNAL=
+GDK_PIXBUF_VERSION:INTERNAL=2.44.8
+GDK_PIXBUF_gdk-pixbuf-2.0_INCLUDEDIR:INTERNAL=
+GDK_PIXBUF_gdk-pixbuf-2.0_LIBDIR:INTERNAL=
+GDK_PIXBUF_gdk-pixbuf-2.0_PREFIX:INTERNAL=
+GDK_PIXBUF_gdk-pixbuf-2.0_VERSION:INTERNAL=
+LIBDRM_CFLAGS:INTERNAL=-I/usr/include;-I/usr/include/libdrm
+LIBDRM_CFLAGS_I:INTERNAL=
+LIBDRM_CFLAGS_OTHER:INTERNAL=
+LIBDRM_FOUND:INTERNAL=1
+LIBDRM_INCLUDEDIR:INTERNAL=/usr/include
+LIBDRM_INCLUDE_DIRS:INTERNAL=/usr/include;/usr/include/libdrm
+LIBDRM_LDFLAGS:INTERNAL=-L/usr/lib;-ldrm
+LIBDRM_LDFLAGS_OTHER:INTERNAL=
+LIBDRM_LIBDIR:INTERNAL=/usr/lib
+LIBDRM_LIBRARIES:INTERNAL=drm
+LIBDRM_LIBRARY_DIRS:INTERNAL=/usr/lib
+LIBDRM_LIBS:INTERNAL=
+LIBDRM_LIBS_L:INTERNAL=
+LIBDRM_LIBS_OTHER:INTERNAL=
+LIBDRM_LIBS_PATHS:INTERNAL=
+LIBDRM_MODULE_NAME:INTERNAL=libdrm
+LIBDRM_PREFIX:INTERNAL=/usr
+LIBDRM_STATIC_CFLAGS:INTERNAL=-I/usr/include;-I/usr/include/libdrm
+LIBDRM_STATIC_CFLAGS_I:INTERNAL=
+LIBDRM_STATIC_CFLAGS_OTHER:INTERNAL=
+LIBDRM_STATIC_INCLUDE_DIRS:INTERNAL=/usr/include;/usr/include/libdrm
+LIBDRM_STATIC_LDFLAGS:INTERNAL=-L/usr/lib;-ldrm
+LIBDRM_STATIC_LDFLAGS_OTHER:INTERNAL=
+LIBDRM_STATIC_LIBDIR:INTERNAL=
+LIBDRM_STATIC_LIBRARIES:INTERNAL=drm
+LIBDRM_STATIC_LIBRARY_DIRS:INTERNAL=/usr/lib
+LIBDRM_STATIC_LIBS:INTERNAL=
+LIBDRM_STATIC_LIBS_L:INTERNAL=
+LIBDRM_STATIC_LIBS_OTHER:INTERNAL=
+LIBDRM_STATIC_LIBS_PATHS:INTERNAL=
+LIBDRM_VERSION:INTERNAL=2.4.134
+LIBDRM_libdrm_INCLUDEDIR:INTERNAL=
+LIBDRM_libdrm_LIBDIR:INTERNAL=
+LIBDRM_libdrm_PREFIX:INTERNAL=
+LIBDRM_libdrm_VERSION:INTERNAL=
 PIXMAN_CFLAGS:INTERNAL=-I/usr/include/pixman-1
 PIXMAN_CFLAGS_I:INTERNAL=
 PIXMAN_CFLAGS_OTHER:INTERNAL=
@@ -619,16 +701,28 @@ XKBCOMMON_xkbcommon_INCLUDEDIR:INTERNAL=
 XKBCOMMON_xkbcommon_LIBDIR:INTERNAL=
 XKBCOMMON_xkbcommon_PREFIX:INTERNAL=
 XKBCOMMON_xkbcommon_VERSION:INTERNAL=
+__pkg_config_arguments_GDK_PIXBUF:INTERNAL=REQUIRED;IMPORTED_TARGET;gdk-pixbuf-2.0
+__pkg_config_arguments_LIBDRM:INTERNAL=REQUIRED;IMPORTED_TARGET;libdrm
 __pkg_config_arguments_PIXMAN:INTERNAL=REQUIRED;IMPORTED_TARGET;pixman-1
 __pkg_config_arguments_WAYLAND_CLIENT:INTERNAL=REQUIRED;IMPORTED_TARGET;wayland-client
 __pkg_config_arguments_WAYLAND_SERVER:INTERNAL=REQUIRED;IMPORTED_TARGET;wayland-server
 __pkg_config_arguments_WLROOTS:INTERNAL=REQUIRED;IMPORTED_TARGET;wlroots-0.20
 __pkg_config_arguments_XKBCOMMON:INTERNAL=REQUIRED;IMPORTED_TARGET;xkbcommon
+__pkg_config_checked_GDK_PIXBUF:INTERNAL=1
+__pkg_config_checked_LIBDRM:INTERNAL=1
 __pkg_config_checked_PIXMAN:INTERNAL=1
 __pkg_config_checked_WAYLAND_CLIENT:INTERNAL=1
 __pkg_config_checked_WAYLAND_SERVER:INTERNAL=1
 __pkg_config_checked_WLROOTS:INTERNAL=1
 __pkg_config_checked_XKBCOMMON:INTERNAL=1
+//ADVANCED property for variable: pkgcfg_lib_GDK_PIXBUF_gdk_pixbuf-2.0
+pkgcfg_lib_GDK_PIXBUF_gdk_pixbuf-2.0-ADVANCED:INTERNAL=1
+//ADVANCED property for variable: pkgcfg_lib_GDK_PIXBUF_glib-2.0
+pkgcfg_lib_GDK_PIXBUF_glib-2.0-ADVANCED:INTERNAL=1
+//ADVANCED property for variable: pkgcfg_lib_GDK_PIXBUF_gobject-2.0
+pkgcfg_lib_GDK_PIXBUF_gobject-2.0-ADVANCED:INTERNAL=1
+//ADVANCED property for variable: pkgcfg_lib_LIBDRM_drm
+pkgcfg_lib_LIBDRM_drm-ADVANCED:INTERNAL=1
 //ADVANCED property for variable: pkgcfg_lib_PIXMAN_pixman-1
 pkgcfg_lib_PIXMAN_pixman-1-ADVANCED:INTERNAL=1
 //ADVANCED property for variable: pkgcfg_lib_WAYLAND_CLIENT_m

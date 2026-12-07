@@ -17,6 +17,8 @@ pkg_check_modules(WAYLAND_SERVER REQUIRED IMPORTED_TARGET wayland-server)
 pkg_check_modules(WAYLAND_CLIENT REQUIRED IMPORTED_TARGET wayland-client)
 pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
 pkg_check_modules(PIXMAN REQUIRED IMPORTED_TARGET pixman-1)
+pkg_check_modules(GDK_PIXBUF REQUIRED IMPORTED_TARGET gdk-pixbuf-2.0)
+pkg_check_modules(LIBDRM REQUIRED IMPORTED_TARGET libdrm)
 
 set(LAYER_SHELL_XML "${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-layer-shell-unstable-v1.xml")
 set(LAYER_SHELL_PROTOCOL_H "${CMAKE_CURRENT_BINARY_DIR}/wlr-layer-shell-unstable-v1-protocol.h")
@@ -24,6 +26,11 @@ set(LAYER_SHELL_PROTOCOL_H "${CMAKE_CURRENT_BINARY_DIR}/wlr-layer-shell-unstable
 set(FOREIGN_TOPLEVEL_XML "${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-foreign-toplevel-management-unstable-v1.xml")
 set(FOREIGN_TOPLEVEL_CLIENT_H "${CMAKE_CURRENT_BINARY_DIR}/wlr-foreign-toplevel-management-unstable-v1-client-protocol.h")
 set(FOREIGN_TOPLEVEL_CLIENT_C "${CMAKE_CURRENT_BINARY_DIR}/wlr-foreign-toplevel-management-unstable-v1-client-protocol.c")
+
+set(AGILDO_SHELL_XML "${CMAKE_CURRENT_SOURCE_DIR}/protocols/agildo-shell-v1.xml")
+set(AGILDO_SHELL_SERVER_H "${CMAKE_CURRENT_BINARY_DIR}/agildo-shell-v1-protocol.h")
+set(AGILDO_SHELL_CLIENT_H "${CMAKE_CURRENT_BINARY_DIR}/agildo-shell-v1-client-protocol.h")
+set(AGILDO_SHELL_PROTOCOL_C "${CMAKE_CURRENT_BINARY_DIR}/agildo-shell-v1-protocol.c")
 
 add_custom_command(
     OUTPUT "${LAYER_SHELL_PROTOCOL_H}"
@@ -46,9 +53,32 @@ add_custom_command(
     COMMENT "Gerando wlr-foreign-toplevel-management-unstable-v1-client-protocol.c"
 )
 
+add_custom_command(
+    OUTPUT "${AGILDO_SHELL_SERVER_H}"
+    COMMAND "${WAYLAND_SCANNER}" server-header "${AGILDO_SHELL_XML}" "${AGILDO_SHELL_SERVER_H}"
+    DEPENDS "${AGILDO_SHELL_XML}"
+    COMMENT "Gerando agildo-shell-v1-protocol.h"
+)
+
+add_custom_command(
+    OUTPUT "${AGILDO_SHELL_CLIENT_H}"
+    COMMAND "${WAYLAND_SCANNER}" client-header "${AGILDO_SHELL_XML}" "${AGILDO_SHELL_CLIENT_H}"
+    DEPENDS "${AGILDO_SHELL_XML}"
+    COMMENT "Gerando agildo-shell-v1-client-protocol.h"
+)
+
+add_custom_command(
+    OUTPUT "${AGILDO_SHELL_PROTOCOL_C}"
+    COMMAND "${WAYLAND_SCANNER}" private-code "${AGILDO_SHELL_XML}" "${AGILDO_SHELL_PROTOCOL_C}"
+    DEPENDS "${AGILDO_SHELL_XML}"
+    COMMENT "Gerando agildo-shell-v1-protocol.c"
+)
+
 add_library(agildo_wlr_bridge STATIC
     src/wlr_bridge.c
     "${LAYER_SHELL_PROTOCOL_H}"
+    "${AGILDO_SHELL_SERVER_H}"
+    "${AGILDO_SHELL_PROTOCOL_C}"
 )
 
 target_include_directories(agildo_wlr_bridge
@@ -62,6 +92,7 @@ target_compile_definitions(agildo_wlr_bridge
     PRIVATE
         WLR_USE_UNSTABLE
         _POSIX_C_SOURCE=200809L
+        _GNU_SOURCE
 )
 
 target_compile_options(agildo_wlr_bridge
@@ -77,6 +108,9 @@ target_link_libraries(agildo_wlr_bridge
         PkgConfig::WAYLAND_SERVER
         PkgConfig::XKBCOMMON
         PkgConfig::PIXMAN
+        PkgConfig::GDK_PIXBUF
+        PkgConfig::LIBDRM
+        m
 )
 
 add_executable(agildo-compositor
@@ -99,6 +133,8 @@ add_executable(agildo-foreign-test
     tests/foreign_toplevel_test.c
     "${FOREIGN_TOPLEVEL_CLIENT_H}"
     "${FOREIGN_TOPLEVEL_CLIENT_C}"
+    "${AGILDO_SHELL_CLIENT_H}"
+    "${AGILDO_SHELL_PROTOCOL_C}"
 )
 
 target_include_directories(agildo-foreign-test

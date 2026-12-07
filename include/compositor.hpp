@@ -15,6 +15,7 @@ struct CompositorOptions {
     std::string xkb_options;
     std::string startup_command;
     std::string control_fifo;
+    std::string wallpaper_path;
     bool debug = false;
 };
 

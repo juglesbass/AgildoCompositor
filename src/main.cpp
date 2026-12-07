@@ -10,6 +10,7 @@ void print_usage(const char *prog) {
         << "Uso: " << prog << " [opcoes]\n\n"
         << "Opcoes:\n"
         << "  -s <comando>           Executa um comando dentro do compositor ao iniciar\n"
+        << "  --wallpaper <caminho>  Define imagem de papel de parede (ou AGILDO_WALLPAPER)\n"
         << "  --control-fifo <path>  FIFO de controle para testes automatizados\n"
         << "  -d, --debug            Ativa logs detalhados do wlroots\n"
         << "  -h, --help             Mostra esta ajuda\n\n"
@@ -41,6 +42,14 @@ int main(int argc, char **argv) {
                 return 1;
             }
             options.startup_command = argv[++i];
+        } else if (arg == "--wallpaper") {
+            if (i + 1 >= argc) {
+                std::cerr << "Erro: --wallpaper requer um caminho de imagem.\n";
+                return 1;
+            }
+            options.wallpaper_path = argv[++i];
+        } else if (arg.rfind("--wallpaper=", 0) == 0) {
+            options.wallpaper_path = arg.substr(12);
         } else if (arg == "--control-fifo") {
             if (i + 1 >= argc) {
                 std::cerr << "Erro: --control-fifo requer um caminho.\n";

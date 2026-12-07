@@ -27,12 +27,18 @@ bool Compositor::initialize() {
         return true;
     }
 
+    const char *env_wallpaper = std::getenv("AGILDO_WALLPAPER");
+    std::string resolved_wallpaper = !options_.wallpaper_path.empty()
+        ? options_.wallpaper_path
+        : (env_wallpaper != nullptr ? env_wallpaper : "");
+
     AgildoConfig cfg{};
     cfg.xkb_layout = options_.xkb_layout.empty() ? "br" : options_.xkb_layout.c_str();
     cfg.xkb_model = options_.xkb_model.empty() ? nullptr : options_.xkb_model.c_str();
     cfg.xkb_variant = options_.xkb_variant.empty() ? nullptr : options_.xkb_variant.c_str();
     cfg.xkb_options = options_.xkb_options.empty() ? nullptr : options_.xkb_options.c_str();
     cfg.control_fifo = options_.control_fifo.empty() ? nullptr : options_.control_fifo.c_str();
+    cfg.wallpaper_path = resolved_wallpaper.empty() ? nullptr : resolved_wallpaper.c_str();
     cfg.repeat_rate = 25;
     cfg.repeat_delay = 600;
     cfg.debug_logging = options_.debug;

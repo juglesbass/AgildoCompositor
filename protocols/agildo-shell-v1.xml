@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="agildo_shell_v1">
+  <copyright>
+    Copyright © 2026 Agildo
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice (including the next
+    paragraph) shall be included in all copies or substantial portions of the
+    Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+  </copyright>
+
+  <interface name="agildo_shell_v1" version="2">
+    <description summary="Private shell integration protocol between AgildoCompositor and AgildoDock">
+      Provides dock geometry registration, real-time occlusion notifications,
+      and active toplevel metadata push for the macOS-style dock and top bar.
+    </description>
+
+    <enum name="edge">
+      <entry name="bottom" value="0"/>
+      <entry name="top" value="1"/>
+      <entry name="left" value="2"/>
+      <entry name="right" value="3"/>
+    </enum>
+
+    <enum name="dock_mode">
+      <entry name="fixed" value="0"/>
+      <entry name="auto_hide" value="1"/>
+      <entry name="dodge_active" value="2"/>
+      <entry name="dodge_maximized" value="3"/>
+    </enum>
+
+    <request name="set_dock_geometry">
+      <description summary="Register or update the dock resting geometry and behavior mode">
+        Informs the compositor about the dock's visible resting bounding box in
+        surface-local coordinates (or global layout coordinates if surface is null),
+        along with its edge and hide/dodge mode. Width or height &lt;= 0 clears it.
+      </description>
+      <arg name="output" type="object" interface="wl_output" allow-null="true"/>
+      <arg name="surface" type="object" interface="wl_surface" allow-null="true"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="edge" type="uint" enum="edge"/>
+      <arg name="mode" type="uint" enum="dock_mode"/>
+    </request>
+
+    <request name="destroy" type="destructor">
+      <description summary="Destroy the agildo_shell_v1 proxy"/>
+    </request>
+
+    <event name="dock_occlusion_changed">
+      <description summary="Notify dock occlusion and workspace state changes in real time">
+        Emitted whenever dock intersection, maximized state, or fullscreen state changes.
+      </description>
+      <arg name="occluded" type="uint"/>
+      <arg name="active_maximized" type="uint"/>
+      <arg name="active_fullscreen" type="uint"/>
+    </event>
+
+    <event name="focused_toplevel_changed">
+      <description summary="Push focused toplevel identity and state for the top bar">
+        Emitted whenever the focused toplevel changes or its title, app_id,
+        maximized, or fullscreen state changes. id == 0 means no focused toplevel.
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="app_id" type="string"/>
+      <arg name="title" type="string"/>
+      <arg name="pid" type="uint"/>
+      <arg name="maximized" type="uint"/>
+      <arg name="fullscreen" type="uint"/>
+    </event>
+
+    <event name="toplevel_thumbnail_frame" since="2">
+      <description summary="Deliver a downscaled ARGB8888 pixel buffer snapshot of a toplevel window">
+        Sent when a toplevel is minimized and throttled on subsequent commits while
+        minimized. Pixel data is laid out as premultiplied DRM_FORMAT_ARGB8888
+        (little-endian B, G, R, A) inside the shared memory fd. The receiver owns
+        the fd and must close it.
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="app_id" type="string"/>
+      <arg name="title" type="string"/>
+      <arg name="fd" type="fd"/>
+      <arg name="format" type="uint"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+      <arg name="stride" type="uint"/>
+    </event>
+  </interface>
+</protocol>
