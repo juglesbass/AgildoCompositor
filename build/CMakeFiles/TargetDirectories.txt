@@ -1,0 +1,4 @@
+/home/agildo/AgildoCompositor/build/CMakeFiles/agildo_wlr_bridge.dir
+/home/agildo/AgildoCompositor/build/CMakeFiles/agildo-compositor.dir
+/home/agildo/AgildoCompositor/build/CMakeFiles/edit_cache.dir
+/home/agildo/AgildoCompositor/build/CMakeFiles/rebuild_cache.dir

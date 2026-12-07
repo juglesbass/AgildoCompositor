@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+MODE="headless"
+STEP_DELAY="0"
+if [[ "${1:-}" == "--nested" ]]; then
+    MODE="nested"
+    STEP_DELAY="0.5"
+elif [[ -n "${1:-}" ]]; then
+    echo "Uso: $0 [--nested]" >&2
+    exit 1
+fi
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
+BIN="${ROOT_DIR}/build/agildo-compositor"
+
+if [[ ! -x "$BIN" ]]; then
+    echo "ERRO: Binario nao encontrado em $BIN" >&2
+    exit 1
+fi
+
+TMP_DIR="$(mktemp -d /tmp/agildo-smoke.XXXXXX)"
+FIFO="${TMP_DIR}/control.fifo"
+LOG="${TMP_DIR}/compositor.log"
+mkfifo "$FIFO"
+
+COMP_PID=""
+CLIENT1_PID=""
+CLIENT2_PID=""
+CLIENT3_PID=""
+
+cleanup() {
+    set +e
+    for p in "$CLIENT1_PID" "$CLIENT2_PID" "$CLIENT3_PID" "$COMP_PID"; do
+        if [[ -n "$p" ]] && kill -0 "$p" 2>/dev/null; then
+            kill -TERM "$p" 2>/dev/null || true
+            wait "$p" 2>/dev/null || true
+        fi
+    done
+    rm -rf "$TMP_DIR"
+}
+trap cleanup EXIT
+
+wait_for_log() {
+    local pattern="$1"
+    local tries="${2:-60}"
+    local i=0
+    while (( i < tries )); do
+        if grep -Eq "$pattern" "$LOG" 2>/dev/null; then
+            return 0
+        fi
+        sleep 0.1
+        i=$((i + 1))
+    done
+    echo "ERRO: Timeout aguardando padrao no log: $pattern" >&2
+    cat "$LOG" >&2 || true
+    return 1
+}
+
+step_pause() {
+    if [[ "$STEP_DELAY" != "0" ]]; then
+        sleep "$STEP_DELAY"
+    fi
+}
+
+echo "[smoke] Iniciando compositor em modo ${MODE}..."
+if [[ "$MODE" == "headless" ]]; then
+    WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 \
+        timeout -k 2 20s "$BIN" -d --control-fifo "$FIFO" >"$LOG" 2>&1 &
+    COMP_PID=$!
+else
+    timeout -k 2 20s "$BIN" -d --control-fifo "$FIFO" >"$LOG" 2>&1 &
+    COMP_PID=$!
+fi
+
+wait_for_log 'WAYLAND_DISPLAY=wayland-' 50
+SOCKET_NAME="$(sed -n 's/.*WAYLAND_DISPLAY=\([^[:space:]]*\).*/\1/p' "$LOG" | head -n1)"
+if [[ -z "$SOCKET_NAME" ]]; then
+    echo "ERRO: Nao foi possivel extrair WAYLAND_DISPLAY do log." >&2
+    exit 1
+fi
+echo "[smoke] Compositor ativo em WAYLAND_DISPLAY=${SOCKET_NAME}"
+
+# Teste de clipboard host -> nested (sem alterar o clipboard do host)
+if [[ "$MODE" == "nested" ]] && command -v wl-paste >/dev/null 2>&1; then
+    if HOST_CLIP="$(timeout 2 wl-paste -n --type text/plain 2>/dev/null || true)" && [[ -n "$HOST_CLIP" ]]; then
+        SYNCED=0
+        for _ in $(seq 1 20); do
+            NESTED_CLIP="$(WAYLAND_DISPLAY="$SOCKET_NAME" timeout 1 wl-paste -n --type text/plain 2>/dev/null || true)"
+            if [[ "$NESTED_CLIP" == "$HOST_CLIP" ]]; then
+                SYNCED=1
+                break
+            fi
+            sleep 0.1
+        done
+        if [[ "$SYNCED" -ne 1 ]]; then
+            echo "ERRO: Sincronizacao de clipboard host->nested falhou." >&2
+            exit 1
+        fi
+        echo "[smoke] PASS: Clipboard do host sincronizado para a sessao nested"
+    fi
+fi
+
+# Teste de clipboard e primary selection dentro do compositor
+if command -v wl-copy >/dev/null 2>&1 && command -v wl-paste >/dev/null 2>&1; then
+    printf 'agildo-clip-test' | WAYLAND_DISPLAY="$SOCKET_NAME" wl-copy --type text/plain >/dev/null 2>&1
+    GOT_CLIP="$(WAYLAND_DISPLAY="$SOCKET_NAME" timeout 2 wl-paste -n --type text/plain)"
+    if [[ "$GOT_CLIP" != "agildo-clip-test" ]]; then
+        echo "ERRO: Clipboard interno retornou '$GOT_CLIP' (esperado: agildo-clip-test)" >&2
+        exit 1
+    fi
+
+    printf 'agildo-primary-test' | WAYLAND_DISPLAY="$SOCKET_NAME" wl-copy --primary --type text/plain >/dev/null 2>&1
+    GOT_PRIM="$(WAYLAND_DISPLAY="$SOCKET_NAME" timeout 2 wl-paste -n --primary --type text/plain)"
+    if [[ "$GOT_PRIM" != "agildo-primary-test" ]]; then
+        echo "ERRO: Primary selection retornou '$GOT_PRIM' (esperado: agildo-primary-test)" >&2
+        exit 1
+    fi
+    echo "[smoke] PASS: Clipboard e primary selection funcionando no compositor"
+fi
+
+# Abre duas janelas Wayland reais (foot)
+WAYLAND_DISPLAY="$SOCKET_NAME" foot --title=AgildoTest1 sh -c "sleep 30" >/dev/null 2>&1 &
+CLIENT1_PID=$!
+wait_for_log '\[agildo:map\] id=1 ' 60
+wait_for_log '\[agildo:geometry\] id=1 ' 60
+
+WAYLAND_DISPLAY="$SOCKET_NAME" foot --title=AgildoTest2 sh -c "sleep 30" >/dev/null 2>&1 &
+CLIENT2_PID=$!
+wait_for_log '\[agildo:map\] id=2 ' 60
+wait_for_log '\[agildo:geometry\] id=2 ' 60
+echo "[smoke] PASS: 2 janelas criadas e mapeadas (id=1 e id=2)"
+step_pause
+
+# 1. Alternancia de foco via Alt+J (2 -> 1) e Alt+Tab (1 -> 2)
+printf 'alt+j\n' > "$FIFO"
+wait_for_log '\[agildo:cycle\] Alternando foco: 2 -> 1' 30
+wait_for_log '\[agildo:focus\] id=1 prev_id=2 .*raised=1' 30
+step_pause
+
+printf 'alt+tab\n' > "$FIFO"
+wait_for_log '\[agildo:cycle\] Alternando foco: 1 -> 2' 30
+wait_for_log '\[agildo:focus\] id=2 prev_id=1 .*raised=1' 30
+echo "[smoke] PASS: Alternancia de foco e elevacao via Alt+J e Alt+Tab"
+step_pause
+
+# 2. Maximizacao via Alt+M e validacao dinamica da geometria do output
+printf 'alt+m\n' > "$FIFO"
+wait_for_log '\[agildo:maximize\] id=2 maximized=1 .* target=\(0,0 [0-9]+x[0-9]+\)' 30
+TARGET_SIZE="$(sed -n 's/.*\[agildo:maximize\] id=2 maximized=1 .* target=(0,0 \([0-9]*x[0-9]*\)).*/\1/p' "$LOG" | tail -n1)"
+if [[ -z "$TARGET_SIZE" ]]; then
+    echo "ERRO: Nao foi possivel extrair target_size da maximizacao." >&2
+    exit 1
+fi
+wait_for_log "\\[agildo:geometry\\] id=2 pos=\\(0,0\\) size=${TARGET_SIZE} maximized=1" 40
+echo "[smoke] PASS: Janela id=2 maximizada para ${TARGET_SIZE}"
+step_pause
+
+# 3. Restauracao via Alt+M e validacao da geometria restaurada
+printf 'alt+m\n' > "$FIFO"
+wait_for_log '\[agildo:restore\] id=2 maximized=0' 30
+wait_for_log '\[agildo:geometry\] id=2 pos=\(68,68\) size=.* maximized=0' 40
+echo "[smoke] PASS: Janela id=2 restaurada para geometria anterior (68,68)"
+step_pause
+
+# 4. Maximizacao iniciada pelo proprio cliente (foot --maximized)
+WAYLAND_DISPLAY="$SOCKET_NAME" foot --maximized --title=AgildoMaxClient sh -c "sleep 30" >/dev/null 2>&1 &
+CLIENT3_PID=$!
+wait_for_log '\[agildo:maximize\] id=3 maximized=1 .* target=\(0,0 [0-9]+x[0-9]+\)' 60
+wait_for_log '\[agildo:map\] id=3 ' 60
+wait_for_log "\\[agildo:geometry\\] id=3 pos=\\(0,0\\) size=${TARGET_SIZE} maximized=1" 60
+echo "[smoke] PASS: Maximizacao iniciada pelo cliente (id=3, ${TARGET_SIZE})"
+step_pause
+
+# Fecha id=3 (focada) e id=2
+printf 'alt+shift+c\n' > "$FIFO"
+wait_for_log '\[agildo:unmap\] id=3' 40
+wait_for_log '\[agildo:destroy\] id=3' 40
+wait_for_log '\[agildo:focus\] id=2 prev_id=0 .*raised=1' 40
+
+printf 'alt+shift+c\n' > "$FIFO"
+wait_for_log '\[agildo:unmap\] id=2' 40
+wait_for_log '\[agildo:destroy\] id=2' 40
+wait_for_log '\[agildo:focus\] id=1 prev_id=0 .*raised=1' 40
+echo "[smoke] PASS: Fechamento de janelas e retorno automatico de foco para id=1"
+step_pause
+
+# 5. Encerramento seguro via Alt+Shift+Q com codigo 0
+printf 'alt+shift+q\n' > "$FIFO"
+set +e
+wait "$COMP_PID"
+EXIT_CODE=$?
+set -e
+COMP_PID=""
+
+if [[ "$EXIT_CODE" -ne 0 ]]; then
+    echo "ERRO: Compositor encerrou com codigo $EXIT_CODE (esperado: 0)" >&2
+    cat "$LOG" >&2
+    exit 1
+fi
+
+wait_for_log '\[agildo:shutdown\] Encerramento concluido\.' 20
+echo "[smoke] PASS: Encerramento limpo com codigo 0 (sem segfault)"
+echo "[smoke] TODOS OS TESTES PASSARAM (${MODE})."

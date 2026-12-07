@@ -1,0 +1,64 @@
+#include "compositor.hpp"
+
+#include <iostream>
+#include <string>
+
+namespace {
+
+void print_usage(const char *prog) {
+    std::cout
+        << "Uso: " << prog << " [opcoes]\n\n"
+        << "Opcoes:\n"
+        << "  -s <comando>           Executa um comando dentro do compositor ao iniciar\n"
+        << "  --control-fifo <path>  FIFO de controle para testes automatizados\n"
+        << "  -d, --debug            Ativa logs detalhados do wlroots\n"
+        << "  -h, --help             Mostra esta ajuda\n\n"
+        << "Atalhos (Fase 1):\n"
+        << "  Alt + Shift + Q        Encerra o compositor com seguranca\n"
+        << "  Alt + Botao Esquerdo   Move a janela sob o cursor\n"
+        << "  Alt + Botao Direito    Redimensiona a janela sob o cursor\n"
+        << "  Alt + M                Maximiza ou restaura a janela em foco\n"
+        << "  Alt + Tab / Alt + J    Alterna foco e eleva a proxima janela\n"
+        << "  Alt + Shift + C        Fecha a janela em foco\n"
+        << "  Alt + F4               Fecha a janela em foco\n";
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+    agildo::CompositorOptions options;
+
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "-h" || arg == "--help") {
+            print_usage(argv[0]);
+            return 0;
+        } else if (arg == "-d" || arg == "--debug") {
+            options.debug = true;
+        } else if (arg == "-s") {
+            if (i + 1 >= argc) {
+                std::cerr << "Erro: -s requer um argumento de comando.\n";
+                return 1;
+            }
+            options.startup_command = argv[++i];
+        } else if (arg == "--control-fifo") {
+            if (i + 1 >= argc) {
+                std::cerr << "Erro: --control-fifo requer um caminho.\n";
+                return 1;
+            }
+            options.control_fifo = argv[++i];
+        } else {
+            std::cerr << "Argumento desconhecido: " << arg << "\n";
+            print_usage(argv[0]);
+            return 1;
+        }
+    }
+
+    agildo::Compositor compositor(std::move(options));
+    if (!compositor.initialize()) {
+        std::cerr << "[agildo] Nao foi possivel criar o compositor.\n";
+        return 1;
+    }
+
+    return compositor.run();
+}
