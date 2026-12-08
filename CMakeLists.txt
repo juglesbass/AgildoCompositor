@@ -19,9 +19,13 @@ pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
 pkg_check_modules(PIXMAN REQUIRED IMPORTED_TARGET pixman-1)
 pkg_check_modules(GDK_PIXBUF REQUIRED IMPORTED_TARGET gdk-pixbuf-2.0)
 pkg_check_modules(LIBDRM REQUIRED IMPORTED_TARGET libdrm)
+pkg_check_modules(GLESV2 REQUIRED IMPORTED_TARGET glesv2)
+pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl)
 
 set(LAYER_SHELL_XML "${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-layer-shell-unstable-v1.xml")
 set(LAYER_SHELL_PROTOCOL_H "${CMAKE_CURRENT_BINARY_DIR}/wlr-layer-shell-unstable-v1-protocol.h")
+set(LAYER_SHELL_CLIENT_H "${CMAKE_CURRENT_BINARY_DIR}/wlr-layer-shell-unstable-v1-client-protocol.h")
+set(LAYER_SHELL_CLIENT_C "${CMAKE_CURRENT_BINARY_DIR}/wlr-layer-shell-unstable-v1-client-protocol.c")
 
 set(FOREIGN_TOPLEVEL_XML "${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-foreign-toplevel-management-unstable-v1.xml")
 set(FOREIGN_TOPLEVEL_CLIENT_H "${CMAKE_CURRENT_BINARY_DIR}/wlr-foreign-toplevel-management-unstable-v1-client-protocol.h")
@@ -41,6 +45,20 @@ add_custom_command(
     COMMAND "${WAYLAND_SCANNER}" server-header "${LAYER_SHELL_XML}" "${LAYER_SHELL_PROTOCOL_H}"
     DEPENDS "${LAYER_SHELL_XML}"
     COMMENT "Gerando wlr-layer-shell-unstable-v1-protocol.h"
+)
+
+add_custom_command(
+    OUTPUT "${LAYER_SHELL_CLIENT_H}"
+    COMMAND "${WAYLAND_SCANNER}" client-header "${LAYER_SHELL_XML}" "${LAYER_SHELL_CLIENT_H}"
+    DEPENDS "${LAYER_SHELL_XML}"
+    COMMENT "Gerando wlr-layer-shell-unstable-v1-client-protocol.h"
+)
+
+add_custom_command(
+    OUTPUT "${LAYER_SHELL_CLIENT_C}"
+    COMMAND "${WAYLAND_SCANNER}" private-code "${LAYER_SHELL_XML}" "${LAYER_SHELL_CLIENT_C}"
+    DEPENDS "${LAYER_SHELL_XML}"
+    COMMENT "Gerando wlr-layer-shell-unstable-v1-client-protocol.c"
 )
 
 add_custom_command(
@@ -94,6 +112,7 @@ add_custom_command(
 
 add_library(agildo_wlr_bridge STATIC
     src/wlr_bridge.c
+    src/blur_gles2.c
     "${LAYER_SHELL_PROTOCOL_H}"
     "${AGILDO_SHELL_SERVER_H}"
     "${AGILDO_SHELL_PROTOCOL_C}"
@@ -128,6 +147,8 @@ target_link_libraries(agildo_wlr_bridge
         PkgConfig::PIXMAN
         PkgConfig::GDK_PIXBUF
         PkgConfig::LIBDRM
+        PkgConfig::GLESV2
+        PkgConfig::EGL
         m
 )
 
@@ -191,6 +212,33 @@ target_compile_options(agildo-popup-test
 )
 
 target_link_libraries(agildo-popup-test
+    PRIVATE
+        PkgConfig::WAYLAND_CLIENT
+)
+
+add_executable(agildo-blur-topbar-test
+    tests/blur_topbar_test.c
+    "${XDG_SHELL_CLIENT_H}"
+    "${XDG_SHELL_CLIENT_C}"
+    "${LAYER_SHELL_CLIENT_H}"
+    "${LAYER_SHELL_CLIENT_C}"
+    "${AGILDO_SHELL_CLIENT_H}"
+    "${AGILDO_SHELL_PROTOCOL_C}"
+)
+
+target_include_directories(agildo-blur-topbar-test
+    PRIVATE
+        ${CMAKE_CURRENT_BINARY_DIR}
+)
+
+target_compile_options(agildo-blur-topbar-test
+    PRIVATE
+        -Wall
+        -Wextra
+        -Wno-unused-parameter
+)
+
+target_link_libraries(agildo-blur-topbar-test
     PRIVATE
         PkgConfig::WAYLAND_CLIENT
 )

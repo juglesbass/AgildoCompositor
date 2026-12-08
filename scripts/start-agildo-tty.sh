@@ -3,6 +3,7 @@ export AGILDO_SCALE="${AGILDO_SCALE:-2.0}"
 set -euo pipefail
 
 SDDM_MODE=0
+CLI_SCALE_SET=0
 WALLPAPER_PATH=""
 
 while [[ $# -gt 0 ]]; do
@@ -18,10 +19,12 @@ while [[ $# -gt 0 ]]; do
                 exit 1
             fi
             export AGILDO_SCALE="$2"
+            CLI_SCALE_SET=1
             shift 2
             ;;
         --scale=*)
             export AGILDO_SCALE="${arg#--scale=}"
+            CLI_SCALE_SET=1
             shift
             ;;
         -h|--help)
@@ -136,8 +139,14 @@ mkdir -p "$CACHE_DIR"
 LOG_FILE="$CACHE_DIR/agildo-compositor.log"
 [[ -f "$LOG_FILE" ]] && mv -f "$LOG_FILE" "${LOG_FILE}.prev"
 
-echo "[agildo] Iniciando AgildoCompositor em DRM/KMS (scale=${AGILDO_SCALE})..."
+SCALE_ARGS=()
+if [[ "$CLI_SCALE_SET" -eq 1 ]]; then
+    SCALE_ARGS=(--scale "$AGILDO_SCALE")
+    echo "[agildo] Iniciando AgildoCompositor em DRM/KMS (cli scale=${AGILDO_SCALE})..."
+else
+    echo "[agildo] Iniciando AgildoCompositor em DRM/KMS (fallback AGILDO_SCALE=${AGILDO_SCALE})..."
+fi
 echo "[agildo] Log salvo em: $LOG_FILE"
 echo "[agildo] Atalhos: Alt+Enter (terminal) | Alt+Shift+Q (sair) | Ctrl+Alt+F1/F2 (voltar ao Plasma/SDDM)"
 
-exec "$COMPOSITOR_BIN" -d --scale "$AGILDO_SCALE" "${WALLPAPER_ARGS[@]}" -s "$STARTUP_CMD" >"$LOG_FILE" 2>&1
+exec "$COMPOSITOR_BIN" -d "${SCALE_ARGS[@]}" "${WALLPAPER_ARGS[@]}" -s "$STARTUP_CMD" >"$LOG_FILE" 2>&1

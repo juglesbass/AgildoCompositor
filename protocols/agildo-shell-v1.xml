@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="agildo_shell_v1" version="3">
+  <interface name="agildo_shell_v1" version="5">
     <description summary="Private shell integration protocol between AgildoCompositor and AgildoDock">
       Provides dock geometry registration, real-time occlusion notifications,
       and active toplevel metadata push for the macOS-style dock and top bar.
@@ -41,6 +41,11 @@
       <entry name="auto_hide" value="1"/>
       <entry name="dodge_active" value="2"/>
       <entry name="dodge_maximized" value="3"/>
+    </enum>
+
+    <enum name="minimize_effect" since="5">
+      <entry name="magic_lamp" value="0"/>
+      <entry name="squash" value="1"/>
     </enum>
 
     <request name="set_dock_geometry">
@@ -112,6 +117,47 @@
         outside layer-shell popups (reason=2).
       </description>
       <arg name="reason" type="uint"/>
+    </event>
+
+    <request name="set_blur_region" since="4">
+      <description summary="Register, update, or clear a compositor backdrop blur region for a surface">
+        Configures a GPU Dual-Kawase backdrop blur behind the given wl_surface
+        within the surface-local logical rectangle (x, y, width, height) clipped
+        by corner_radius. Setting enabled == 0 or width/height &lt;= 0 disables blur.
+        strength controls blur intensity (1=light, 2=medium/default, 3=strong).
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="corner_radius" type="int"/>
+      <arg name="strength" type="uint"/>
+      <arg name="enabled" type="uint"/>
+    </request>
+
+    <request name="set_output_scale" since="5">
+      <description summary="Set logical output scale factor in percent and persist to compositor config">
+        Sets the output scale (clamped to 100..300 representing 1.00..3.00) on active
+        outputs, updates work areas/layers/blur buffers live, and persists to ~/.config/agildo/compositor.json.
+      </description>
+      <arg name="scale_percent" type="uint"/>
+    </request>
+
+    <request name="set_minimize_effect" since="5">
+      <description summary="Set window minimize/restore animation effect and persist to compositor config">
+        Switches minimize/restore animations live between magic_lamp (0) and squash (1),
+        persisting the selection to ~/.config/agildo/compositor.json.
+      </description>
+      <arg name="effect_mode" type="uint" enum="minimize_effect"/>
+    </request>
+
+    <event name="compositor_settings" since="5">
+      <description summary="Notify active compositor settings on bind and whenever changed">
+        Reports the current active scale factor in percent and minimize animation mode.
+      </description>
+      <arg name="scale_percent" type="uint"/>
+      <arg name="minimize_effect" type="uint" enum="minimize_effect"/>
     </event>
   </interface>
 </protocol>

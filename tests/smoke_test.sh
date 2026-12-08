@@ -16,8 +16,9 @@ ROOT_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 BIN="${ROOT_DIR}/build/agildo-compositor"
 FOREIGN_TEST="${ROOT_DIR}/build/agildo-foreign-test"
 POPUP_TEST="${ROOT_DIR}/build/agildo-popup-test"
+BLUR_TOPBAR_TEST="${ROOT_DIR}/build/agildo-blur-topbar-test"
 
-if [[ ! -x "$BIN" ]] || [[ ! -x "$FOREIGN_TEST" ]] || [[ ! -x "$POPUP_TEST" ]]; then
+if [[ ! -x "$BIN" ]] || [[ ! -x "$FOREIGN_TEST" ]] || [[ ! -x "$POPUP_TEST" ]] || [[ ! -x "$BLUR_TOPBAR_TEST" ]]; then
     echo "ERRO: Binario de teste nao encontrado em ${ROOT_DIR}/build" >&2
     exit 1
 fi
@@ -77,11 +78,11 @@ fi
 
 echo "[smoke] Iniciando compositor em modo ${MODE}..."
 if [[ "$MODE" == "headless" ]]; then
-    AGILDO_SCALE=1.0 XDG_STATE_HOME="${TMP_DIR}/state" WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 \
+    AGILDO_SCALE=1.0 XDG_CONFIG_HOME="${TMP_DIR}/config" XDG_STATE_HOME="${TMP_DIR}/state" WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 \
         timeout -k 2 20s "$BIN" -d --wallpaper "$WALLPAPER_ARG" --control-fifo "$FIFO" >"$LOG" 2>&1 &
     COMP_PID=$!
 else
-    AGILDO_SCALE=1.0 XDG_STATE_HOME="${TMP_DIR}/state" \
+    AGILDO_SCALE=1.0 XDG_CONFIG_HOME="${TMP_DIR}/config" XDG_STATE_HOME="${TMP_DIR}/state" \
         timeout -k 2 20s "$BIN" -d --wallpaper "$WALLPAPER_ARG" --control-fifo "$FIFO" >"$LOG" 2>&1 &
     COMP_PID=$!
 fi
@@ -89,7 +90,8 @@ fi
 wait_for_log 'WAYLAND_DISPLAY=wayland-' 50
 wait_for_log '\[agildo:wallpaper\] loaded ' 20
 wait_for_log '\[agildo:wallpaper\] output=' 20
-echo "[smoke] PASS: Wallpaper nativo carregado e ajustado ao output"
+wait_for_log '\[agildo:blur\] (shaders Dual-Kawase GLES2 inicializados|renderer nao e GLES2; blur desativado)' 20
+echo "[smoke] PASS: Wallpaper nativo carregado e blur inicializado"
 SOCKET_NAME="$(sed -n 's/.*WAYLAND_DISPLAY=\([^[:space:]]*\).*/\1/p' "$LOG" | head -n1)"
 if [[ -z "$SOCKET_NAME" ]]; then
     echo "ERRO: Nao foi possivel extrair WAYLAND_DISPLAY do log." >&2
@@ -274,6 +276,32 @@ step_pause
 WAYLAND_DISPLAY="$SOCKET_NAME" timeout 10s "$POPUP_TEST"
 wait_for_log '\[agildo:focus\] id=1 prev_id=0 .*raised=1' 40
 echo "[smoke] PASS: xdg_popup aninhado e sem pai (NULL) configurados sem crash"
+step_pause
+
+# 4a-bis. Teste de regressao blur UAF (destruicao abrupta) + topbar reveal/retract + 2x maximize/unmaximize + escala/squash
+WAYLAND_DISPLAY="$SOCKET_NAME" timeout 15s "$BLUR_TOPBAR_TEST" --fifo "$FIFO"
+wait_for_log '\[agildo:topbar_reveal\] id=[0-9]+ hidden' 40
+wait_for_log '\[agildo:topbar_reveal\] id=[0-9]+ reveal_start' 40
+wait_for_log '\[agildo:topbar_reveal\] id=[0-9]+ revealed' 40
+wait_for_log '\[agildo:topbar_reveal\] id=[0-9]+ retract_start' 40
+wait_for_log '\[agildo:topbar_reveal\] reset ' 40
+wait_for_log '\[agildo:scale\] live scale_percent=150' 40
+wait_for_log '\[agildo:settings\] minimize_effect=1 \(squash\)' 40
+wait_for_log '\[agildo:anim\] id=[0-9]+ type=minimize start .* effect=squash' 40
+wait_for_log '\[agildo:settings\] minimize_effect=0 \(magic_lamp\)' 40
+CFG_JSON="${TMP_DIR}/config/agildo/compositor.json"
+if [[ ! -f "$CFG_JSON" ]] || ! grep -q '"scale_percent"' "$CFG_JSON" || ! grep -q '"minimize_effect"' "$CFG_JSON"; then
+    echo "ERRO: compositor.json ausente ou incompleto em ${CFG_JSON}" >&2
+    cat "$CFG_JSON" >&2 || true
+    exit 1
+fi
+BLUR_UPDATE_COUNT="$(grep -c '\[agildo:blur\] regiao atualizada' "$LOG" || true)"
+if [[ "${BLUR_UPDATE_COUNT:-0}" -gt 1 ]]; then
+    echo "ERRO: Spam detectado no log de blur (${BLUR_UPDATE_COUNT} linhas 'regiao atualizada')" >&2
+    cat "$LOG" >&2 || true
+    exit 1
+fi
+echo "[smoke] PASS: Regressao blur UAF, topbar reveal/retract, desmaximizar, escala ao vivo e efeito squash"
 step_pause
 
 # 4b. Clique no fundo (desktop ativo) e persistencia de window_positions.json
