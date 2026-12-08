@@ -15,8 +15,9 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd -- "${SCRIPT_DIR}/.." && pwd)"
 BIN="${ROOT_DIR}/build/agildo-compositor"
 FOREIGN_TEST="${ROOT_DIR}/build/agildo-foreign-test"
+POPUP_TEST="${ROOT_DIR}/build/agildo-popup-test"
 
-if [[ ! -x "$BIN" ]] || [[ ! -x "$FOREIGN_TEST" ]]; then
+if [[ ! -x "$BIN" ]] || [[ ! -x "$FOREIGN_TEST" ]] || [[ ! -x "$POPUP_TEST" ]]; then
     echo "ERRO: Binario de teste nao encontrado em ${ROOT_DIR}/build" >&2
     exit 1
 fi
@@ -76,11 +77,12 @@ fi
 
 echo "[smoke] Iniciando compositor em modo ${MODE}..."
 if [[ "$MODE" == "headless" ]]; then
-    WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 \
+    AGILDO_SCALE=1.0 XDG_STATE_HOME="${TMP_DIR}/state" WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 \
         timeout -k 2 20s "$BIN" -d --wallpaper "$WALLPAPER_ARG" --control-fifo "$FIFO" >"$LOG" 2>&1 &
     COMP_PID=$!
 else
-    timeout -k 2 20s "$BIN" -d --wallpaper "$WALLPAPER_ARG" --control-fifo "$FIFO" >"$LOG" 2>&1 &
+    AGILDO_SCALE=1.0 XDG_STATE_HOME="${TMP_DIR}/state" \
+        timeout -k 2 20s "$BIN" -d --wallpaper "$WALLPAPER_ARG" --control-fifo "$FIFO" >"$LOG" 2>&1 &
     COMP_PID=$!
 fi
 
@@ -107,6 +109,12 @@ for iface in \
     zwlr_foreign_toplevel_manager_v1 \
     zwlr_output_manager_v1 \
     zxdg_output_manager_v1 \
+    wp_viewporter \
+    wp_fractional_scale_manager_v1 \
+    wp_single_pixel_buffer_manager_v1 \
+    xdg_activation_v1 \
+    zxdg_decoration_manager_v1 \
+    wp_cursor_shape_manager_v1 \
     agildo_shell_v1; do
     if ! printf '%s\n' "$WINFO" | grep -q "interface: '${iface}'"; then
         echo "ERRO: Global Wayland ausente: ${iface}" >&2
@@ -159,12 +167,20 @@ WAYLAND_DISPLAY="$SOCKET_NAME" foot --title=AgildoTest1 sh -c "sleep 30" >/dev/n
 CLIENT1_PID=$!
 wait_for_log '\[agildo:map\] id=1 ' 60
 wait_for_log '\[agildo:geometry\] id=1 ' 60
+wait_for_log '\[agildo:open_anim\] id=1 start ' 40
+wait_for_log '\[agildo:open_anim\] id=1 done' 40
 
 WAYLAND_DISPLAY="$SOCKET_NAME" foot --title=AgildoTest2 sh -c "sleep 30" >/dev/null 2>&1 &
 CLIENT2_PID=$!
 wait_for_log '\[agildo:map\] id=2 ' 60
+wait_for_log '\[agildo:placement\] id=2 .* mode=centered' 60
 wait_for_log '\[agildo:geometry\] id=2 ' 60
-echo "[smoke] PASS: 2 janelas criadas e mapeadas (id=1 e id=2)"
+INIT_POS2="$(sed -n 's/.*\[agildo:geometry\] id=2 pos=(\([^)]*\)).*/\1/p' "$LOG" | tail -n1)"
+if [[ -z "$INIT_POS2" ]]; then
+    echo "ERRO: Nao foi possivel capturar posicao inicial centralizada de id=2." >&2
+    exit 1
+fi
+echo "[smoke] PASS: 2 janelas criadas e centralizadas (id=1 e id=2 em ${INIT_POS2})"
 step_pause
 
 # 1. Alternancia de foco via Alt+J (2 -> 1) e Alt+Tab (1 -> 2)
@@ -188,14 +204,18 @@ if [[ -z "$TARGET_SIZE" ]]; then
     exit 1
 fi
 wait_for_log "\\[agildo:geometry\\] id=2 pos=\\(0,0\\) size=${TARGET_SIZE} maximized=1" 40
-echo "[smoke] PASS: Janela id=2 maximizada para ${TARGET_SIZE}"
+wait_for_log '\[agildo:morph_anim\] id=2 type=maximize (start|timeout_start) ' 40
+wait_for_log '\[agildo:morph_anim\] id=2 type=maximize done' 40
+echo "[smoke] PASS: Janela id=2 maximizada para ${TARGET_SIZE} (com morph suave)"
 step_pause
 
 # 3. Restauracao via Alt+M e validacao da geometria restaurada
 printf 'alt+m\n' > "$FIFO"
 wait_for_log '\[agildo:restore\] id=2 maximized=0' 30
-wait_for_log '\[agildo:geometry\] id=2 pos=\(68,68\) size=.* maximized=0' 40
-echo "[smoke] PASS: Janela id=2 restaurada para geometria anterior (68,68)"
+wait_for_log "\\[agildo:geometry\\] id=2 pos=\\(${INIT_POS2}\\) size=.* maximized=0" 40
+wait_for_log '\[agildo:morph_anim\] id=2 type=unmaximize (start|timeout_start) ' 40
+wait_for_log '\[agildo:morph_anim\] id=2 type=unmaximize done' 40
+echo "[smoke] PASS: Janela id=2 restaurada para geometria anterior (${INIT_POS2} com morph suave)"
 step_pause
 
 # 3b. Protocolo agildo_shell_v1 (foco, colisao fisica, oclusao) + minimizar/restaurar com animacao
@@ -210,6 +230,7 @@ wait_for_log '\[agildo:foreign\] bind zwlr_foreign_toplevel_manager_v1' 20
 wait_for_log '\[agildo:foreign\] set_rectangle id=2 rect=\(100,650 48x48\) layout=\(100,650 48x48\)' 20
 wait_for_log '\[agildo:xdg\] request_minimize id=2' 20
 wait_for_log '\[agildo:thumb\] id=2 size=[0-9]+x[0-9]+ force=1' 20
+wait_for_log '\[agildo:genie\] id=2 mode=(composite|fallback) snapshot=[0-9]+x[0-9]+ .*surfaces=[1-9][0-9]*' 20
 wait_for_log '\[agildo:anim\] id=2 type=minimize start' 20
 wait_for_log '\[agildo:anim\] id=2 type=minimize done' 30
 wait_for_log '\[agildo:foreign\] request_activate id=2 .* was_minimized=1' 20
@@ -243,8 +264,29 @@ wait_for_log '\[agildo:focus\] id=2 prev_id=0 .*raised=1' 40
 printf 'alt+shift+c\n' > "$FIFO"
 wait_for_log '\[agildo:unmap\] id=2' 40
 wait_for_log '\[agildo:destroy\] id=2' 40
+wait_for_log '\[agildo:close_anim\] id=2 start ' 20
+wait_for_log '\[agildo:close_anim\] done' 30
 wait_for_log '\[agildo:focus\] id=1 prev_id=0 .*raised=1' 40
-echo "[smoke] PASS: Fechamento de janelas e retorno automatico de foco para id=1"
+echo "[smoke] PASS: Fechamento de janelas com animacao suave e retorno de foco para id=1"
+step_pause
+
+# 4a. Teste de regressao xdg_popup (filho, aninhado e pai NULL sem SIGSEGV)
+WAYLAND_DISPLAY="$SOCKET_NAME" timeout 10s "$POPUP_TEST"
+wait_for_log '\[agildo:focus\] id=1 prev_id=0 .*raised=1' 40
+echo "[smoke] PASS: xdg_popup aninhado e sem pai (NULL) configurados sem crash"
+step_pause
+
+# 4b. Clique no fundo (desktop ativo) e persistencia de window_positions.json
+printf 'click_desktop\n' > "$FIFO"
+wait_for_log '\[agildo:desktop_click\]' 20
+wait_for_log '\[agildo:shell\] focused id=0 ' 20
+POS_JSON="${TMP_DIR}/state/agildo/window_positions.json"
+if [[ ! -f "$POS_JSON" ]] || ! grep -q '"foot"' "$POS_JSON" || ! grep -q '"width"' "$POS_JSON"; then
+    echo "ERRO: window_positions.json ausente ou incompleto em ${POS_JSON}" >&2
+    cat "$POS_JSON" >&2 || true
+    exit 1
+fi
+echo "[smoke] PASS: Clique na area de trabalho limpou foco e window_positions.json salvo"
 step_pause
 
 # 5. Encerramento seguro via Alt+Shift+Q com codigo 0

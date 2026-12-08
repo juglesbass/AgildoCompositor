@@ -31,6 +31,18 @@ bool Compositor::initialize() {
     std::string resolved_wallpaper = !options_.wallpaper_path.empty()
         ? options_.wallpaper_path
         : (env_wallpaper != nullptr ? env_wallpaper : "");
+    if (!resolved_wallpaper.empty()) {
+        setenv("AGILDO_WALLPAPER", resolved_wallpaper.c_str(), 1);
+    }
+
+    const char *env_scale = std::getenv("AGILDO_SCALE");
+    float resolved_scale = options_.output_scale;
+    if (resolved_scale <= 0.0f && env_scale != nullptr && env_scale[0] != '\0') {
+        float parsed = std::strtof(env_scale, nullptr);
+        if (parsed >= 0.5f && parsed <= 4.0f) {
+            resolved_scale = parsed;
+        }
+    }
 
     AgildoConfig cfg{};
     cfg.xkb_layout = options_.xkb_layout.empty() ? "br" : options_.xkb_layout.c_str();
@@ -39,6 +51,7 @@ bool Compositor::initialize() {
     cfg.xkb_options = options_.xkb_options.empty() ? nullptr : options_.xkb_options.c_str();
     cfg.control_fifo = options_.control_fifo.empty() ? nullptr : options_.control_fifo.c_str();
     cfg.wallpaper_path = resolved_wallpaper.empty() ? nullptr : resolved_wallpaper.c_str();
+    cfg.output_scale = resolved_scale;
     cfg.repeat_rate = 25;
     cfg.repeat_delay = 600;
     cfg.debug_logging = options_.debug;

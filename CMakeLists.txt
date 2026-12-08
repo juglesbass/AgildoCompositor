@@ -32,6 +32,10 @@ set(AGILDO_SHELL_SERVER_H "${CMAKE_CURRENT_BINARY_DIR}/agildo-shell-v1-protocol.
 set(AGILDO_SHELL_CLIENT_H "${CMAKE_CURRENT_BINARY_DIR}/agildo-shell-v1-client-protocol.h")
 set(AGILDO_SHELL_PROTOCOL_C "${CMAKE_CURRENT_BINARY_DIR}/agildo-shell-v1-protocol.c")
 
+set(XDG_SHELL_XML "/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml")
+set(XDG_SHELL_CLIENT_H "${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-client-protocol.h")
+set(XDG_SHELL_CLIENT_C "${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-client-protocol.c")
+
 add_custom_command(
     OUTPUT "${LAYER_SHELL_PROTOCOL_H}"
     COMMAND "${WAYLAND_SCANNER}" server-header "${LAYER_SHELL_XML}" "${LAYER_SHELL_PROTOCOL_H}"
@@ -72,6 +76,20 @@ add_custom_command(
     COMMAND "${WAYLAND_SCANNER}" private-code "${AGILDO_SHELL_XML}" "${AGILDO_SHELL_PROTOCOL_C}"
     DEPENDS "${AGILDO_SHELL_XML}"
     COMMENT "Gerando agildo-shell-v1-protocol.c"
+)
+
+add_custom_command(
+    OUTPUT "${XDG_SHELL_CLIENT_H}"
+    COMMAND "${WAYLAND_SCANNER}" client-header "${XDG_SHELL_XML}" "${XDG_SHELL_CLIENT_H}"
+    DEPENDS "${XDG_SHELL_XML}"
+    COMMENT "Gerando xdg-shell-client-protocol.h"
+)
+
+add_custom_command(
+    OUTPUT "${XDG_SHELL_CLIENT_C}"
+    COMMAND "${WAYLAND_SCANNER}" private-code "${XDG_SHELL_XML}" "${XDG_SHELL_CLIENT_C}"
+    DEPENDS "${XDG_SHELL_XML}"
+    COMMENT "Gerando xdg-shell-client-protocol.c"
 )
 
 add_library(agildo_wlr_bridge STATIC
@@ -150,6 +168,29 @@ target_compile_options(agildo-foreign-test
 )
 
 target_link_libraries(agildo-foreign-test
+    PRIVATE
+        PkgConfig::WAYLAND_CLIENT
+)
+
+add_executable(agildo-popup-test
+    tests/xdg_popup_test.c
+    "${XDG_SHELL_CLIENT_H}"
+    "${XDG_SHELL_CLIENT_C}"
+)
+
+target_include_directories(agildo-popup-test
+    PRIVATE
+        ${CMAKE_CURRENT_BINARY_DIR}
+)
+
+target_compile_options(agildo-popup-test
+    PRIVATE
+        -Wall
+        -Wextra
+        -Wno-unused-parameter
+)
+
+target_link_libraries(agildo-popup-test
     PRIVATE
         PkgConfig::WAYLAND_CLIENT
 )

@@ -1,5 +1,7 @@
 #include "compositor.hpp"
 
+#include <csignal>
+#include <cstdlib>
 #include <iostream>
 #include <string>
 
@@ -11,6 +13,7 @@ void print_usage(const char *prog) {
         << "Opcoes:\n"
         << "  -s <comando>           Executa um comando dentro do compositor ao iniciar\n"
         << "  --wallpaper <caminho>  Define imagem de papel de parede (ou AGILDO_WALLPAPER)\n"
+        << "  --scale <fator>        Define escala da tela (ex: 2.0, ou AGILDO_SCALE)\n"
         << "  --control-fifo <path>  FIFO de controle para testes automatizados\n"
         << "  -d, --debug            Ativa logs detalhados do wlroots\n"
         << "  -h, --help             Mostra esta ajuda\n\n"
@@ -27,6 +30,7 @@ void print_usage(const char *prog) {
 } // namespace
 
 int main(int argc, char **argv) {
+    std::signal(SIGPIPE, SIG_IGN);
     agildo::CompositorOptions options;
 
     for (int i = 1; i < argc; ++i) {
@@ -50,6 +54,24 @@ int main(int argc, char **argv) {
             options.wallpaper_path = argv[++i];
         } else if (arg.rfind("--wallpaper=", 0) == 0) {
             options.wallpaper_path = arg.substr(12);
+        } else if (arg == "--scale") {
+            if (i + 1 >= argc) {
+                std::cerr << "Erro: --scale requer um valor numerico (ex: 2.0).\n";
+                return 1;
+            }
+            float s = std::strtof(argv[++i], nullptr);
+            if (s < 0.5f || s > 4.0f) {
+                std::cerr << "Erro: --scale deve estar entre 0.5 e 4.0.\n";
+                return 1;
+            }
+            options.output_scale = s;
+        } else if (arg.rfind("--scale=", 0) == 0) {
+            float s = std::strtof(arg.substr(8).c_str(), nullptr);
+            if (s < 0.5f || s > 4.0f) {
+                std::cerr << "Erro: --scale deve estar entre 0.5 e 4.0.\n";
+                return 1;
+            }
+            options.output_scale = s;
         } else if (arg == "--control-fifo") {
             if (i + 1 >= argc) {
                 std::cerr << "Erro: --control-fifo requer um caminho.\n";

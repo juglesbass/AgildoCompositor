@@ -16,6 +16,7 @@ struct CompositorOptions {
     std::string startup_command;
     std::string control_fifo;
     std::string wallpaper_path;
+    float output_scale = 0.0f;
     bool debug = false;
 };
 

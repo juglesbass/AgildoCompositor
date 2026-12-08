@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="agildo_shell_v1" version="2">
+  <interface name="agildo_shell_v1" version="3">
     <description summary="Private shell integration protocol between AgildoCompositor and AgildoDock">
       Provides dock geometry registration, real-time occlusion notifications,
       and active toplevel metadata push for the macOS-style dock and top bar.
@@ -100,6 +100,18 @@
       <arg name="width" type="uint"/>
       <arg name="height" type="uint"/>
       <arg name="stride" type="uint"/>
+    </event>
+
+    <request name="request_logout" since="3">
+      <description summary="Request a clean compositor shutdown returning to SDDM/TTY"/>
+    </request>
+
+    <event name="dismiss_popups" since="3">
+      <description summary="Notify shell clients to dismiss open popups and overlay menus">
+        Emitted when the user clicks on empty desktop (reason=1) or a regular window
+        outside layer-shell popups (reason=2).
+      </description>
+      <arg name="reason" type="uint"/>
     </event>
   </interface>
 </protocol>
