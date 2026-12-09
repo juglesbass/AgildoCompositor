@@ -18,6 +18,56 @@ if(COMMAND qt_policy)
     qt_policy(SET QTP0006 NEW)
 endif()
 
+set(AGILDO_SETTINGS_QML_FILES
+    qml/Main.qml
+    qml/Theme.qml
+    qml/components/SectionHeader.qml
+    qml/components/SettingsCard.qml
+    qml/components/SettingsRow.qml
+    qml/components/ToggleRow.qml
+    qml/components/SliderRow.qml
+    qml/components/ComboRow.qml
+    qml/components/SegmentedRow.qml
+    qml/components/ConfirmCountdownDialog.qml
+    qml/pages/AppearancePage.qml
+    qml/pages/DisplaysPage.qml
+    qml/pages/InputPage.qml
+    qml/pages/EffectsPage.qml
+    qml/pages/SystemToolsPage.qml
+    qml/pages/AboutPage.qml
+)
+
+foreach(_qml_file IN LISTS AGILDO_SETTINGS_QML_FILES)
+    get_filename_component(_qml_alias "${_qml_file}" NAME)
+    set_source_files_properties("${_qml_file}" PROPERTIES QT_RESOURCE_ALIAS "${_qml_alias}")
+endforeach()
+set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+
+qt6_add_library(agildo_settings_ui STATIC)
+
+qt6_add_qml_module(agildo_settings_ui
+    URI AgildoSettings
+    VERSION 1.0
+    OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/AgildoSettings"
+    QML_FILES ${AGILDO_SETTINGS_QML_FILES}
+)
+
+target_link_libraries(agildo_settings_ui
+    PUBLIC
+        Qt6::Core
+        Qt6::Gui
+        Qt6::Qml
+        Qt6::Quick
+        Qt6::QuickControls2
+)
+
+set(_agildo_settings_icon_svg "${CMAKE_CURRENT_SOURCE_DIR}/data/agildo-settings.svg")
+set_source_files_properties("${_agildo_settings_icon_svg}" PROPERTIES QT_RESOURCE_ALIAS "agildo-settings.svg")
+qt_add_resources(agildo_settings_ui "agildo_settings_icons"
+    PREFIX "/icons"
+    FILES "${_agildo_settings_icon_svg}"
+)
+
 set(AGILDO_SETTINGS_SOURCES
     src/main.cpp
     src/single_instance.h
@@ -74,53 +124,12 @@ endif()
 
 target_link_libraries(agildo-settings
     PRIVATE
-        Qt6::Core
-        Qt6::Gui
-        Qt6::Qml
-        Qt6::Quick
-        Qt6::QuickControls2
+        agildo_settings_ui
+        agildo_settings_uiplugin
         Qt6::WaylandClient
         Qt6::Network
         Qt6::DBus
         PkgConfig::WAYLAND_CLIENT
-)
-
-set(AGILDO_SETTINGS_QML_FILES
-    qml/Main.qml
-    qml/Theme.qml
-    qml/components/SectionHeader.qml
-    qml/components/SettingsCard.qml
-    qml/components/SettingsRow.qml
-    qml/components/ToggleRow.qml
-    qml/components/SliderRow.qml
-    qml/components/ComboRow.qml
-    qml/components/SegmentedRow.qml
-    qml/components/ConfirmCountdownDialog.qml
-    qml/pages/AppearancePage.qml
-    qml/pages/DisplaysPage.qml
-    qml/pages/InputPage.qml
-    qml/pages/EffectsPage.qml
-    qml/pages/SystemToolsPage.qml
-    qml/pages/AboutPage.qml
-)
-
-foreach(_qml_file IN LISTS AGILDO_SETTINGS_QML_FILES)
-    get_filename_component(_qml_alias "${_qml_file}" NAME)
-    set_source_files_properties("${_qml_file}" PROPERTIES QT_RESOURCE_ALIAS "${_qml_alias}")
-endforeach()
-set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
-
-qt6_add_qml_module(agildo-settings
-    URI AgildoSettings
-    VERSION 1.0
-    QML_FILES ${AGILDO_SETTINGS_QML_FILES}
-)
-
-set(_agildo_settings_icon_svg "${CMAKE_CURRENT_SOURCE_DIR}/data/agildo-settings.svg")
-set_source_files_properties("${_agildo_settings_icon_svg}" PROPERTIES QT_RESOURCE_ALIAS "agildo-settings.svg")
-qt_add_resources(agildo-settings "agildo_settings_icons"
-    PREFIX "/icons"
-    FILES "${_agildo_settings_icon_svg}"
 )
 
 qt_add_translations(agildo-settings
@@ -133,7 +142,41 @@ qt_add_translations(agildo-settings
     LUPDATE_OPTIONS -locations relative -no-obsolete
 )
 
-include(GNUInstallDirs)
+if(BUILD_TESTING)
+    find_package(Qt6 QUIET COMPONENTS Test QuickTest)
+    if(Qt6Test_FOUND AND Qt6QuickTest_FOUND)
+        add_executable(agildo-settings-qml-test
+            tests/tst_settings_ui.cpp
+            tests/mock_settings_backend.h
+        )
+        target_compile_definitions(agildo-settings-qml-test
+            PRIVATE
+                QUICK_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests"
+        )
+        if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            target_compile_options(agildo-settings-qml-test
+                PRIVATE
+                    -Wall
+                    -Wextra
+            )
+        endif()
+        target_link_libraries(agildo-settings-qml-test
+            PRIVATE
+                agildo_settings_ui
+                agildo_settings_uiplugin
+                Qt6::Test
+                Qt6::QuickTest
+        )
+        add_test(
+            NAME agildo-settings-qml-test
+            COMMAND agildo-settings-qml-test -input "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+        )
+        set_tests_properties(agildo-settings-qml-test PROPERTIES
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
+        )
+    endif()
+endif()
+
 install(TARGETS agildo-settings
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
 )

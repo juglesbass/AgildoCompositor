@@ -26,7 +26,7 @@ SettingsRow {
             opacity: sw.enabled ? 1.0 : 0.45
 
             Behavior on color {
-                ColorAnimation { duration: 130 }
+                ColorAnimation { duration: Theme.animShort }
             }
 
             Rectangle {
@@ -40,7 +40,7 @@ SettingsRow {
                 border.color: Qt.rgba(0, 0, 0, 0.12)
 
                 Behavior on x {
-                    NumberAnimation { duration: 130; easing.type: Easing.OutCubic }
+                    NumberAnimation { duration: Theme.animShort; easing.type: Easing.OutCubic }
                 }
             }
         }

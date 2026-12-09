@@ -1,0 +1,41 @@
+name: AgildoCompositor CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build and test dependencies
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel cmake ninja pkgconf wayland wayland-protocols wlroots0.20 \
+            libxkbcommon pixman gdk-pixbuf2 libdrm libinput mesa libxcb xcb-util-wm \
+            json-c xorg-xwayland qt6-base qt6-declarative qt6-wayland qt6-tools
+
+      - name: Build compositor without Qt (AGILDO_BUILD_SETTINGS=OFF)
+        run: |
+          cmake -S . -B build-no-qt -G Ninja -DAGILDO_BUILD_SETTINGS=OFF
+          cmake --build build-no-qt -j"$(nproc)"
+
+      - name: Build compositor + agildo-settings (AGILDO_BUILD_SETTINGS=ON)
+        run: |
+          cmake -S . -B build -G Ninja -DAGILDO_BUILD_SETTINGS=ON -DBUILD_TESTING=ON
+          cmake --build build -j"$(nproc)"
+
+      - name: Run Qt Quick UI tests (CTest offscreen)
+        run: |
+          ctest --test-dir build --output-on-failure
+
+      - name: Run headless compositor smoke tests
+        run: |
+          ./tests/smoke_test.sh

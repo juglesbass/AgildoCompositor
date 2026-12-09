@@ -107,7 +107,7 @@ Dialog {
                        : 0
 
                 Behavior on width {
-                    NumberAnimation { duration: 250 }
+                    NumberAnimation { duration: Theme.reduceMotion ? 0 : 250 }
                 }
             }
         }

@@ -92,6 +92,12 @@ ApplicationWindow {
     function navigateToPage(pageId) {
         const target = findPageById(pageId)
         activePageId = target.id
+        for (let i = 0; i < filteredPages.length; ++i) {
+            if (filteredPages[i].id === target.id) {
+                sidebarList.currentIndex = i
+                break
+            }
+        }
         if (pageStack.currentItem && pageStack.currentItem.objectName === target.id) {
             return
         }
@@ -120,6 +126,18 @@ ApplicationWindow {
         sequence: StandardKey.Find
         onActivated: searchField.forceActiveFocus()
     }
+
+    Shortcut {
+        sequence: StandardKey.Quit
+        onActivated: root.close()
+    }
+
+    Shortcut { sequence: "Alt+1"; onActivated: root.navigateToPage("appearance") }
+    Shortcut { sequence: "Alt+2"; onActivated: root.navigateToPage("displays") }
+    Shortcut { sequence: "Alt+3"; onActivated: root.navigateToPage("input") }
+    Shortcut { sequence: "Alt+4"; onActivated: root.navigateToPage("effects") }
+    Shortcut { sequence: "Alt+5"; onActivated: root.navigateToPage("system") }
+    Shortcut { sequence: "Alt+6"; onActivated: root.navigateToPage("about") }
 
     RowLayout {
         anchors.fill: parent
@@ -207,10 +225,31 @@ ApplicationWindow {
                     Layout.fillHeight: true
                     clip: true
                     spacing: 4
+                    focus: true
+                    activeFocusOnTab: true
+                    keyNavigationEnabled: true
                     model: root.filteredPages
+
+                    onCurrentIndexChanged: {
+                        if (activeFocus && currentIndex >= 0 && currentIndex < root.filteredPages.length) {
+                            root.navigateToPage(root.filteredPages[currentIndex].id)
+                        }
+                    }
+
+                    Keys.onReturnPressed: {
+                        if (currentIndex >= 0 && currentIndex < root.filteredPages.length) {
+                            root.navigateToPage(root.filteredPages[currentIndex].id)
+                        }
+                    }
+                    Keys.onSpacePressed: {
+                        if (currentIndex >= 0 && currentIndex < root.filteredPages.length) {
+                            root.navigateToPage(root.filteredPages[currentIndex].id)
+                        }
+                    }
 
                     delegate: Rectangle {
                         id: navItem
+                        required property int index
                         required property var modelData
                         readonly property bool selected: root.activePageId === modelData.id
 
@@ -220,6 +259,8 @@ ApplicationWindow {
                         color: selected
                                ? Theme.sidebarItemSelected
                                : (navMouse.containsMouse ? Theme.sidebarItemHover : "transparent")
+                        border.width: (sidebarList.activeFocus && sidebarList.currentIndex === index) ? 2 : 0
+                        border.color: selected ? "#FFFFFF" : Theme.accent
 
                         RowLayout {
                             anchors.fill: parent

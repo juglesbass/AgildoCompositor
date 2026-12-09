@@ -1,0 +1,56 @@
+pkgname=agildo-compositor
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Compositor Wayland autoral baseado em wlroots com AgildoSettings e suporte XWayland"
+arch=('x86_64')
+url="https://github.com/agildo/AgildoCompositor"
+license=('MIT')
+depends=(
+  'wlroots0.20'
+  'wayland'
+  'libxkbcommon'
+  'pixman'
+  'gdk-pixbuf2'
+  'libdrm'
+  'libinput'
+  'libglvnd'
+  'mesa'
+  'libxcb'
+  'xcb-util-wm'
+  'json-c'
+  'xorg-xwayland'
+  'qt6-base'
+  'qt6-declarative'
+  'qt6-wayland'
+)
+makedepends=(
+  'cmake'
+  'ninja'
+  'pkgconf'
+  'wayland-protocols'
+  'qt6-tools'
+)
+optdepends=(
+  'pavucontrol: controle gráfico de áudio no agildo-settings'
+  'nm-connection-editor: editor de conexões NetworkManager no agildo-settings'
+  'blueman: gerenciamento Bluetooth no agildo-settings'
+)
+source=()
+
+build() {
+  local src_root="${startdir}/.."
+  cmake -S "${src_root}" -B "${srcdir}/build" -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DAGILDO_BUILD_SETTINGS=ON \
+    -DBUILD_TESTING=ON
+  cmake --build "${srcdir}/build"
+}
+
+check() {
+  ctest --test-dir "${srcdir}/build" --output-on-failure
+}
+
+package() {
+  DESTDIR="${pkgdir}" cmake --install "${srcdir}/build"
+}

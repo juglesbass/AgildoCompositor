@@ -372,6 +372,20 @@ target_link_libraries(agildo-settings-protocol-test
         PkgConfig::WAYLAND_CLIENT
 )
 
+include(GNUInstallDirs)
+include(CTest)
+
+install(TARGETS agildo-compositor
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+)
+install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/start-agildo-tty.sh"
+    DESTINATION "${CMAKE_INSTALL_BINDIR}"
+    RENAME agildo-session
+)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/agildo.desktop"
+    DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/wayland-sessions"
+)
+
 option(AGILDO_BUILD_SETTINGS "Build native agildo-settings Qt6/QML application" ON)
 
 if(AGILDO_BUILD_SETTINGS)

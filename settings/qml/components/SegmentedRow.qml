@@ -39,7 +39,7 @@ SettingsRow {
                            : (segMouse.containsMouse ? Theme.controlHoverBg : "transparent")
 
                     Behavior on color {
-                        ColorAnimation { duration: 110 }
+                        ColorAnimation { duration: Theme.animFast }
                     }
 
                     Text {
