@@ -564,6 +564,39 @@ int main(int argc, char **argv) {
     sleep_ms(380);
     wl_display_roundtrip(app.display);
 
+    /* 5. Alternancia entre janelas via activate() (animacao direcional estilo Hyprland) */
+    struct TestToplevel *other = NULL;
+    for (struct TestToplevel *it = app.toplevels; it != NULL; it = it->next) {
+        if (it != target && !it->closed && it->handle != NULL) {
+            other = it;
+            break;
+        }
+    }
+    if (other != NULL) {
+        zwlr_foreign_toplevel_handle_v1_set_rectangle(
+            other->handle, app.surface, 260, 650, 48, 48
+        );
+        wl_display_roundtrip(app.display);
+
+        seq = other->done_seq;
+        zwlr_foreign_toplevel_handle_v1_activate(other->handle, app.seat);
+        wl_display_flush(app.display);
+        if (!wait_for_condition(&app, other, seq, false, true)) {
+            return 1;
+        }
+        sleep_ms(300);
+        wl_display_roundtrip(app.display);
+
+        seq = target->done_seq;
+        zwlr_foreign_toplevel_handle_v1_activate(target->handle, app.seat);
+        wl_display_flush(app.display);
+        if (!wait_for_condition(&app, target, seq, false, true)) {
+            return 1;
+        }
+        sleep_ms(300);
+        wl_display_roundtrip(app.display);
+    }
+
     while (app.toplevels != NULL) {
         struct TestToplevel *next = app.toplevels->next;
         zwlr_foreign_toplevel_handle_v1_destroy(app.toplevels->handle);

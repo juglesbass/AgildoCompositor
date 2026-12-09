@@ -82,11 +82,11 @@ fi
 echo "[smoke] Iniciando compositor em modo ${MODE}..."
 if [[ "$MODE" == "headless" ]]; then
     AGILDO_ALLOW_SETTINGS_TEST=1 AGILDO_SCALE=1.0 XDG_CONFIG_HOME="${TMP_DIR}/config" XDG_STATE_HOME="${TMP_DIR}/state" WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 \
-        timeout -k 2 20s "$BIN" -d --wallpaper "$WALLPAPER_ARG" --control-fifo "$FIFO" -s "true" >"$LOG" 2>&1 &
+        timeout -k 2 35s "$BIN" -d --wallpaper "$WALLPAPER_ARG" --control-fifo "$FIFO" -s "true" >"$LOG" 2>&1 &
     COMP_PID=$!
 else
     AGILDO_ALLOW_SETTINGS_TEST=1 AGILDO_SCALE=1.0 XDG_CONFIG_HOME="${TMP_DIR}/config" XDG_STATE_HOME="${TMP_DIR}/state" \
-        timeout -k 2 20s "$BIN" -d --wallpaper "$WALLPAPER_ARG" --control-fifo "$FIFO" -s "true" >"$LOG" 2>&1 &
+        timeout -k 2 35s "$BIN" -d --wallpaper "$WALLPAPER_ARG" --control-fifo "$FIFO" -s "true" >"$LOG" 2>&1 &
     COMP_PID=$!
 fi
 
@@ -285,6 +285,10 @@ wait_for_log '\[agildo:anim\] id=2 type=restore start' 20
 wait_for_log '\[agildo:anim\] id=2 type=restore done' 30
 wait_for_log '\[agildo:foreign\] request_minimize id=2 .* minimized=1' 20
 wait_for_log '\[agildo:foreign\] request_minimize id=2 .* minimized=0' 20
+wait_for_log '\[agildo:switch_anim\] id=1 kind=in dir=1 ' 20
+wait_for_log '\[agildo:switch_anim\] id=1 kind=in done' 30
+wait_for_log '\[agildo:switch_anim\] id=2 kind=in dir=-1 ' 20
+wait_for_log '\[agildo:switch_anim\] id=2 kind=in done' 30
 if grep -Eq '\[agildo:(unmap|destroy)\] id=2' "$LOG"; then
     echo "ERRO: Janela id=2 foi fechada/unmapped durante o ciclo de minimizar/restaurar!" >&2
     cat "$LOG" >&2

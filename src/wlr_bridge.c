@@ -246,6 +246,7 @@ struct AgildoXwaylandView;
 struct AgildoLayerSurface;
 struct AgildoOpenAnim;
 struct AgildoMorphAnim;
+struct AgildoSwitchAnim;
 
 struct AgildoServer {
     struct wl_display *wl_display;
@@ -273,6 +274,7 @@ struct AgildoServer {
     struct wl_list open_anims;
     struct wl_list morph_anims;
     struct wl_list close_anims;
+    struct wl_list switch_anims;
     struct AgildoToplevel *focused_toplevel;
     uint32_t next_toplevel_id;
 
@@ -532,6 +534,7 @@ struct AgildoToplevel {
     uint64_t map_time_ms;
     struct AgildoOpenAnim *open_anim;
     struct AgildoMorphAnim *morph_anim;
+    struct AgildoSwitchAnim *switch_anim;
 
     struct wlr_output *foreign_output;
     struct wlr_foreign_toplevel_handle_v1 *foreign_handle;
@@ -614,6 +617,7 @@ struct AgildoXwaylandView {
     uint32_t scale_percent;
     float visual_scale;
     struct wl_listener scale_commit;
+    struct AgildoSwitchAnim *switch_anim;
 
     struct wl_listener associate;
     struct wl_listener dissociate;
@@ -740,6 +744,24 @@ struct AgildoCloseAnim {
     int duration_ms;
 };
 
+struct AgildoSwitchAnim {
+    struct wl_list link;
+    struct AgildoServer *server;
+    struct AgildoToplevel *toplevel;
+    struct AgildoXwaylandView *xwayland_view;
+    bool is_outgoing;
+    bool is_maximized;
+    int dir_x;
+    struct wlr_scene_tree *tree;
+    struct wlr_scene_buffer *scene_buf;
+    struct wlr_scene_rect *fallback_rect;
+    struct wlr_buffer *buffer;
+    struct wlr_box target_box;
+    struct timespec start_time;
+    bool clock_started;
+    int duration_ms;
+};
+
 struct AgildoKeyboard {
     struct wl_list link;
     struct AgildoServer *server;
@@ -784,6 +806,16 @@ static bool clamp_toplevel_position(
 static void cancel_toplevel_animation(struct AgildoToplevel *toplevel);
 static void cancel_toplevel_open_animation(struct AgildoToplevel *toplevel, bool show_live);
 static void cancel_toplevel_morph_animation(struct AgildoToplevel *toplevel, bool show_live);
+static void destroy_switch_anim(struct AgildoSwitchAnim *anim);
+static void cancel_toplevel_switch_animation(struct AgildoToplevel *toplevel, bool show_live);
+static void cancel_xwayland_switch_animation(struct AgildoXwaylandView *view, bool show_live);
+static void cancel_all_switch_anims(struct AgildoServer *server, bool show_live);
+static void destroy_all_switch_anims(struct AgildoServer *server);
+static void trigger_dock_switch_animation(
+    struct AgildoServer *server,
+    struct AgildoToplevel *target_tl,
+    struct AgildoXwaylandView *target_xv
+);
 static bool capture_toplevel_snapshot(
     struct AgildoToplevel *toplevel,
     int max_dim,
@@ -3162,6 +3194,7 @@ static void set_toplevel_maximized(struct AgildoToplevel *toplevel, bool maximiz
 
     cancel_toplevel_open_animation(toplevel, true);
     cancel_toplevel_morph_animation(toplevel, true);
+    cancel_toplevel_switch_animation(toplevel, true);
 
     struct AgildoServer *server = toplevel->server;
     if (toplevel == server->grabbed_toplevel) {
@@ -3524,6 +3557,7 @@ static void set_toplevel_fullscreen(struct AgildoToplevel *toplevel, bool fullsc
 
     cancel_toplevel_open_animation(toplevel, true);
     cancel_toplevel_morph_animation(toplevel, true);
+    cancel_toplevel_switch_animation(toplevel, true);
 
     if (toplevel == toplevel->server->grabbed_toplevel) {
         reset_cursor_mode(toplevel->server);
@@ -4474,6 +4508,7 @@ static void cancel_toplevel_open_animation(
     }
     if (show_live && toplevel->mapped && !toplevel->minimized &&
         toplevel->anim_kind == AGILDO_ANIM_NONE && toplevel->morph_anim == NULL &&
+        toplevel->switch_anim == NULL &&
         toplevel->scene_tree != NULL && toplevel->server != NULL &&
         !toplevel->server->destroying) {
         wlr_scene_node_set_enabled(&toplevel->scene_tree->node, true);
@@ -4721,6 +4756,7 @@ static void cancel_toplevel_morph_animation(
 
     if (show_live && toplevel->mapped && !toplevel->minimized &&
         toplevel->anim_kind == AGILDO_ANIM_NONE && toplevel->open_anim == NULL &&
+        toplevel->switch_anim == NULL &&
         toplevel->scene_tree != NULL && server != NULL && !server->destroying) {
         if (!toplevel->maximized && !toplevel->fullscreen) {
             int cx = toplevel->scene_tree->node.x;
@@ -5095,6 +5131,500 @@ static void start_toplevel_close_animation(struct AgildoToplevel *toplevel) {
         anim->duration_ms
     );
     schedule_output_frames(server);
+}
+
+static double agildo_hypr_bezier(double t) {
+    if (t <= 0.0) {
+        return 0.0;
+    }
+    if (t >= 1.0) {
+        return 1.0;
+    }
+    /* Hyprland-style cubic-bezier(0.05, 0.90, 0.10, 1.04) */
+    const double x1 = 0.05;
+    const double y1 = 0.90;
+    const double x2 = 0.10;
+    const double y2 = 1.04;
+    double u = t;
+    for (int i = 0; i < 6; ++i) {
+        double iu = 1.0 - u;
+        double bx = 3.0 * iu * iu * u * x1 + 3.0 * iu * u * u * x2 + u * u * u;
+        double dbx = 3.0 * iu * iu * x1 +
+            6.0 * iu * u * (x2 - x1) +
+            3.0 * u * u * (1.0 - x2);
+        if (fabs(dbx) < 1e-6) {
+            break;
+        }
+        u -= (bx - t) / dbx;
+        if (u < 0.0) u = 0.0;
+        if (u > 1.0) u = 1.0;
+    }
+    double iu = 1.0 - u;
+    return 3.0 * iu * iu * u * y1 + 3.0 * iu * u * u * y2 + u * u * u;
+}
+
+static void destroy_switch_anim(struct AgildoSwitchAnim *anim) {
+    if (anim == NULL) {
+        return;
+    }
+    wl_list_remove(&anim->link);
+    if (anim->toplevel != NULL && anim->toplevel->switch_anim == anim) {
+        anim->toplevel->switch_anim = NULL;
+        if (anim->server != NULL && !anim->server->destroying &&
+            anim->toplevel->xdg_toplevel != NULL &&
+            anim->toplevel->xdg_toplevel->base != NULL &&
+            anim->toplevel->xdg_toplevel->base->surface != NULL) {
+            struct AgildoBlurSurface *bentry = find_blur_surface_entry(
+                anim->server, anim->toplevel->xdg_toplevel->base->surface
+            );
+            if (bentry != NULL) {
+                bentry->has_anim_rect = false;
+                bentry->opacity = 1.0f;
+                bentry->dirty = true;
+                detach_blur_node_from_entry(bentry, true);
+            }
+        }
+    }
+    if (anim->xwayland_view != NULL && anim->xwayland_view->switch_anim == anim) {
+        anim->xwayland_view->switch_anim = NULL;
+    }
+    if (anim->tree != NULL && anim->server != NULL &&
+        anim->server->scene != NULL && !anim->server->destroying) {
+        wlr_scene_node_destroy(&anim->tree->node);
+    }
+    anim->tree = NULL;
+    anim->scene_buf = NULL;
+    anim->fallback_rect = NULL;
+    if (anim->buffer != NULL) {
+        wlr_buffer_unlock(anim->buffer);
+        anim->buffer = NULL;
+    }
+    free(anim);
+}
+
+static void cancel_toplevel_switch_animation(
+    struct AgildoToplevel *toplevel,
+    bool show_live
+) {
+    if (toplevel == NULL) {
+        return;
+    }
+    if (toplevel->switch_anim != NULL) {
+        destroy_switch_anim(toplevel->switch_anim);
+    }
+    if (show_live && toplevel->mapped && !toplevel->minimized &&
+        toplevel->anim_kind == AGILDO_ANIM_NONE &&
+        toplevel->open_anim == NULL &&
+        toplevel->morph_anim == NULL &&
+        toplevel->scene_tree != NULL &&
+        toplevel->server != NULL && !toplevel->server->destroying) {
+        wlr_scene_node_set_enabled(&toplevel->scene_tree->node, true);
+        update_toplevel_backdrop(toplevel);
+        sync_topbar_reveal_state(toplevel->server);
+        if (toplevel->server->cursor_mode == AGILDO_CURSOR_PASSTHROUGH) {
+            process_cursor_motion(toplevel->server, (uint32_t)monotonic_ms_now());
+        }
+    }
+}
+
+static void cancel_xwayland_switch_animation(
+    struct AgildoXwaylandView *view,
+    bool show_live
+) {
+    if (view == NULL) {
+        return;
+    }
+    if (view->switch_anim != NULL) {
+        destroy_switch_anim(view->switch_anim);
+    }
+    if (show_live && view->mapped && !view->minimized &&
+        view->anim_kind == AGILDO_ANIM_NONE &&
+        view->scene_tree != NULL &&
+        view->server != NULL && !view->server->destroying) {
+        wlr_scene_node_set_enabled(&view->scene_tree->node, true);
+        if (view->server->cursor_mode == AGILDO_CURSOR_PASSTHROUGH) {
+            process_cursor_motion(view->server, (uint32_t)monotonic_ms_now());
+        }
+    }
+}
+
+static void cancel_all_switch_anims(struct AgildoServer *server, bool show_live) {
+    if (server == NULL) {
+        return;
+    }
+    struct AgildoSwitchAnim *anim = NULL;
+    struct AgildoSwitchAnim *tmp = NULL;
+    wl_list_for_each_safe(anim, tmp, &server->switch_anims, link) {
+        if (anim->toplevel != NULL) {
+            cancel_toplevel_switch_animation(anim->toplevel, show_live);
+        } else if (anim->xwayland_view != NULL) {
+            cancel_xwayland_switch_animation(anim->xwayland_view, show_live);
+        } else {
+            destroy_switch_anim(anim);
+        }
+    }
+}
+
+static void destroy_all_switch_anims(struct AgildoServer *server) {
+    if (server == NULL) {
+        return;
+    }
+    struct AgildoSwitchAnim *anim = NULL;
+    struct AgildoSwitchAnim *tmp = NULL;
+    wl_list_for_each_safe(anim, tmp, &server->switch_anims, link) {
+        destroy_switch_anim(anim);
+    }
+}
+
+static void apply_switch_anim_progress(struct AgildoSwitchAnim *anim, double raw_t) {
+    if (anim == NULL || anim->tree == NULL) {
+        return;
+    }
+    double scale = 1.0;
+    double dx = 0.0;
+    double dy = 0.0;
+    float alpha = 1.0f;
+
+    if (!anim->is_outgoing) {
+        double eased = agildo_hypr_bezier(raw_t);
+        double clamped = agildo_clamp01(eased);
+        double rem = 1.0 - eased;
+        double slide_mag = fmin(64.0, fmax(28.0, (double)anim->target_box.width * 0.055));
+        dx = (double)anim->dir_x * slide_mag * rem;
+        dy = 14.0 * rem;
+        scale = 0.945 + 0.055 * eased;
+        if (anim->is_maximized && scale > 1.0) {
+            scale = 1.0;
+        }
+        alpha = (float)agildo_clamp01(0.35 + 0.65 * clamped);
+    } else {
+        double inv = 1.0 - agildo_clamp01(raw_t);
+        double eased = 1.0 - inv * inv * inv;
+        dx = -(double)anim->dir_x * 36.0 * eased;
+        scale = 1.0 - 0.035 * eased;
+        alpha = (float)agildo_clamp01(1.0 - 0.85 * eased);
+    }
+
+    int nw = (int)lround((double)anim->target_box.width * scale);
+    int nh = (int)lround((double)anim->target_box.height * scale);
+    if (nw < 1) nw = 1;
+    if (nh < 1) nh = 1;
+    int nx = anim->target_box.x + (anim->target_box.width - nw) / 2 + (int)lround(dx);
+    int ny = anim->target_box.y + (anim->target_box.height - nh) / 2 + (int)lround(dy);
+
+    wlr_scene_node_set_position(&anim->tree->node, nx, ny);
+    if (anim->scene_buf != NULL) {
+        wlr_scene_buffer_set_dest_size(anim->scene_buf, nw, nh);
+        wlr_scene_buffer_set_opacity(anim->scene_buf, alpha);
+    } else if (anim->fallback_rect != NULL) {
+        wlr_scene_rect_set_size(anim->fallback_rect, nw, nh);
+        const float col[4] = {0.10f * alpha, 0.11f * alpha, 0.14f * alpha, alpha};
+        wlr_scene_rect_set_color(anim->fallback_rect, col);
+    }
+}
+
+static bool get_window_logical_box_generic(
+    struct AgildoToplevel *tl,
+    struct AgildoXwaylandView *xv,
+    struct wlr_box *out_box
+) {
+    if (out_box == NULL) {
+        return false;
+    }
+    if (tl != NULL && tl->scene_tree != NULL &&
+        tl->xdg_toplevel != NULL && tl->xdg_toplevel->base != NULL) {
+        struct wlr_box geo = tl->xdg_toplevel->base->geometry;
+        int w = geo.width > 0 ? geo.width
+            : (tl->xdg_toplevel->base->surface != NULL
+                ? tl->xdg_toplevel->base->surface->current.width : 0);
+        int h = geo.height > 0 ? geo.height
+            : (tl->xdg_toplevel->base->surface != NULL
+                ? tl->xdg_toplevel->base->surface->current.height : 0);
+        if (w <= 0 || h <= 0) {
+            return false;
+        }
+        *out_box = (struct wlr_box){
+            .x = tl->scene_tree->node.x,
+            .y = tl->scene_tree->node.y,
+            .width = w,
+            .height = h,
+        };
+        return true;
+    }
+    if (xv != NULL && xv->scene_tree != NULL) {
+        int lw = 0;
+        int lh = 0;
+        if (!get_xwayland_layout_size(xv, &lw, &lh) || lw <= 0 || lh <= 0) {
+            return false;
+        }
+        *out_box = (struct wlr_box){
+            .x = xv->scene_tree->node.x,
+            .y = xv->scene_tree->node.y,
+            .width = lw,
+            .height = lh,
+        };
+        return true;
+    }
+    return false;
+}
+
+static int compute_switch_dir_x(
+    struct AgildoToplevel *prev_tl,
+    struct AgildoXwaylandView *prev_xv,
+    struct AgildoToplevel *next_tl,
+    struct AgildoXwaylandView *next_xv
+) {
+    bool prev_has_icon = false;
+    int prev_ix = 0;
+    if (prev_tl != NULL && prev_tl->has_minimize_target) {
+        prev_has_icon = true;
+        prev_ix = prev_tl->minimize_target.x + prev_tl->minimize_target.width / 2;
+    } else if (prev_xv != NULL && prev_xv->has_minimize_target) {
+        prev_has_icon = true;
+        prev_ix = prev_xv->minimize_target.x + prev_xv->minimize_target.width / 2;
+    }
+
+    bool next_has_icon = false;
+    int next_ix = 0;
+    if (next_tl != NULL && next_tl->has_minimize_target) {
+        next_has_icon = true;
+        next_ix = next_tl->minimize_target.x + next_tl->minimize_target.width / 2;
+    } else if (next_xv != NULL && next_xv->has_minimize_target) {
+        next_has_icon = true;
+        next_ix = next_xv->minimize_target.x + next_xv->minimize_target.width / 2;
+    }
+
+    if (prev_has_icon && next_has_icon && abs(next_ix - prev_ix) >= 8) {
+        return (next_ix > prev_ix) ? 1 : -1;
+    }
+
+    struct wlr_box prev_box = {0};
+    struct wlr_box next_box = {0};
+    if (get_window_logical_box_generic(prev_tl, prev_xv, &prev_box) &&
+        get_window_logical_box_generic(next_tl, next_xv, &next_box)) {
+        int prev_cx = prev_box.x + prev_box.width / 2;
+        int next_cx = next_box.x + next_box.width / 2;
+        if (abs(next_cx - prev_cx) >= 24) {
+            return (next_cx > prev_cx) ? 1 : -1;
+        }
+    }
+
+    uint32_t prev_id = prev_tl != NULL ? prev_tl->id : (prev_xv != NULL ? prev_xv->id : 0);
+    uint32_t next_id = next_tl != NULL ? next_tl->id : (next_xv != NULL ? next_xv->id : 0);
+    if (prev_id != 0 && next_id != 0 && next_id != prev_id) {
+        return (next_id > prev_id) ? 1 : -1;
+    }
+    return 0;
+}
+
+static struct AgildoSwitchAnim *spawn_switch_anim_node(
+    struct AgildoServer *server,
+    struct AgildoToplevel *tl,
+    struct AgildoXwaylandView *xv,
+    bool is_outgoing,
+    int dir_x
+) {
+    if (server == NULL || server->destroying || server->anim_layer == NULL ||
+        (tl == NULL && xv == NULL)) {
+        return NULL;
+    }
+    struct wlr_scene_tree *win_tree = tl != NULL ? tl->scene_tree : xv->scene_tree;
+    if (win_tree == NULL) {
+        return NULL;
+    }
+
+    struct AgildoToplevelSnapshot snap = {0};
+    bool ok = tl != NULL
+        ? capture_toplevel_snapshot(tl, 2048, &snap)
+        : capture_xwayland_snapshot(xv, 2048, &snap);
+    if (!ok || snap.logical_width < 16 || snap.logical_height < 16) {
+        if (snap.buffer != NULL) {
+            wlr_buffer_unlock(snap.buffer);
+        }
+        return NULL;
+    }
+
+    struct AgildoSwitchAnim *anim = calloc(1, sizeof(*anim));
+    if (anim == NULL) {
+        if (snap.buffer != NULL) {
+            wlr_buffer_unlock(snap.buffer);
+        }
+        return NULL;
+    }
+
+    anim->server = server;
+    anim->toplevel = tl;
+    anim->xwayland_view = xv;
+    anim->is_outgoing = is_outgoing;
+    anim->is_maximized = tl != NULL ? tl->maximized : xv->maximized;
+    anim->dir_x = dir_x;
+    anim->duration_ms = is_outgoing ? 200 : 220;
+    anim->target_box = (struct wlr_box){
+        .x = win_tree->node.x,
+        .y = win_tree->node.y,
+        .width = snap.logical_width,
+        .height = snap.logical_height,
+    };
+
+    anim->tree = wlr_scene_tree_create(server->anim_layer);
+    if (anim->tree == NULL) {
+        if (snap.buffer != NULL) {
+            wlr_buffer_unlock(snap.buffer);
+        }
+        free(anim);
+        return NULL;
+    }
+
+    anim->buffer = snap.buffer;
+    if (anim->buffer != NULL) {
+        anim->scene_buf = wlr_scene_buffer_create(anim->tree, anim->buffer);
+        if (anim->scene_buf != NULL) {
+            clamp_fbox_to_dims(
+                &snap.src_box, (double)anim->buffer->width, (double)anim->buffer->height
+            );
+            wlr_scene_buffer_set_source_box(anim->scene_buf, &snap.src_box);
+            wlr_scene_buffer_set_transform(anim->scene_buf, snap.transform);
+            wlr_scene_buffer_set_filter_mode(anim->scene_buf, WLR_SCALE_FILTER_BILINEAR);
+        }
+    }
+
+    if (anim->scene_buf == NULL) {
+        const float col[4] = {0.10f, 0.11f, 0.14f, 1.0f};
+        anim->fallback_rect = wlr_scene_rect_create(
+            anim->tree, snap.logical_width, snap.logical_height, col
+        );
+        if (anim->fallback_rect == NULL) {
+            wlr_scene_node_destroy(&anim->tree->node);
+            if (anim->buffer != NULL) {
+                wlr_buffer_unlock(anim->buffer);
+            }
+            free(anim);
+            return NULL;
+        }
+    }
+
+    wl_list_insert(&server->switch_anims, &anim->link);
+    if (tl != NULL) {
+        tl->switch_anim = anim;
+        if (tl->xdg_toplevel != NULL && tl->xdg_toplevel->base != NULL &&
+            tl->xdg_toplevel->base->surface != NULL) {
+            struct AgildoBlurSurface *bentry = find_blur_surface_entry(
+                server, tl->xdg_toplevel->base->surface
+            );
+            if (bentry != NULL) {
+                bentry->dirty = true;
+                detach_blur_node_from_entry(bentry, true);
+            }
+        }
+    } else {
+        xv->switch_anim = anim;
+    }
+
+    apply_switch_anim_progress(anim, 0.0);
+    wlr_scene_node_set_enabled(&win_tree->node, false);
+
+    uint32_t wid = tl != NULL ? tl->id : xv->id;
+    wlr_log(
+        WLR_DEBUG,
+        "[agildo:switch_anim] id=%u kind=%s dir=%d pos=(%d,%d) size=%dx%d duration_ms=%d",
+        wid,
+        is_outgoing ? "out" : "in",
+        dir_x,
+        anim->target_box.x,
+        anim->target_box.y,
+        anim->target_box.width,
+        anim->target_box.height,
+        anim->duration_ms
+    );
+    schedule_output_frames(server);
+    return anim;
+}
+
+static bool box_covers_mostly(const struct wlr_box *front, const struct wlr_box *back) {
+    if (front == NULL || back == NULL || back->width <= 0 || back->height <= 0) {
+        return false;
+    }
+    struct wlr_box inter = {0};
+    if (!wlr_box_intersection(&inter, front, back)) {
+        return false;
+    }
+    int64_t inter_area = (int64_t)inter.width * (int64_t)inter.height;
+    int64_t back_area = (int64_t)back->width * (int64_t)back->height;
+    return back_area > 0 && (inter_area * 100) >= (back_area * 70);
+}
+
+static void trigger_dock_switch_animation(
+    struct AgildoServer *server,
+    struct AgildoToplevel *target_tl,
+    struct AgildoXwaylandView *target_xv
+) {
+    if (server == NULL || server->destroying ||
+        (target_tl == NULL && target_xv == NULL)) {
+        return;
+    }
+
+    cancel_all_switch_anims(server, true);
+
+    struct AgildoToplevel *prev_tl = server->focused_toplevel;
+    struct AgildoXwaylandView *prev_xv = server->focused_xwayland;
+    bool already_focused =
+        (target_tl != NULL && prev_tl == target_tl && prev_xv == NULL) ||
+        (target_xv != NULL && prev_xv == target_xv && prev_tl == NULL);
+
+    if (target_tl != NULL) {
+        focus_toplevel(target_tl);
+    } else {
+        focus_xwayland_view(target_xv);
+    }
+
+    if (already_focused || find_exclusive_layer(server) != NULL) {
+        return;
+    }
+
+    if (target_tl != NULL) {
+        if (!target_tl->mapped || target_tl->minimized || target_tl->fullscreen ||
+            target_tl->anim_kind != AGILDO_ANIM_NONE ||
+            target_tl->open_anim != NULL || target_tl->morph_anim != NULL) {
+            return;
+        }
+    } else {
+        if (!target_xv->mapped || target_xv->minimized || target_xv->fullscreen ||
+            target_xv->override_redirect || target_xv->anim_kind != AGILDO_ANIM_NONE) {
+            return;
+        }
+    }
+
+    int dir_x = compute_switch_dir_x(prev_tl, prev_xv, target_tl, target_xv);
+
+    bool can_outgoing = false;
+    if (prev_tl != NULL && prev_tl != target_tl &&
+        prev_tl->mapped && !prev_tl->minimized && !prev_tl->fullscreen &&
+        prev_tl->anim_kind == AGILDO_ANIM_NONE &&
+        prev_tl->open_anim == NULL && prev_tl->morph_anim == NULL) {
+        can_outgoing = true;
+    } else if (prev_xv != NULL && prev_xv != target_xv &&
+               prev_xv->mapped && !prev_xv->minimized && !prev_xv->fullscreen &&
+               !prev_xv->override_redirect &&
+               prev_xv->anim_kind == AGILDO_ANIM_NONE) {
+        can_outgoing = true;
+    }
+
+    if (can_outgoing) {
+        struct wlr_box next_box = {0};
+        struct wlr_box prev_box = {0};
+        if (get_window_logical_box_generic(target_tl, target_xv, &next_box) &&
+            get_window_logical_box_generic(prev_tl, prev_xv, &prev_box) &&
+            box_covers_mostly(&next_box, &prev_box)) {
+            spawn_switch_anim_node(server, prev_tl, prev_xv, true, dir_x);
+        }
+    }
+
+    struct AgildoSwitchAnim *incoming = spawn_switch_anim_node(
+        server, target_tl, target_xv, false, dir_x
+    );
+    if (incoming != NULL && incoming->tree != NULL) {
+        wlr_scene_node_raise_to_top(&incoming->tree->node);
+    }
 }
 
 static bool create_genie_slices_tree(
@@ -6177,6 +6707,7 @@ static void set_toplevel_minimized(struct AgildoToplevel *toplevel, bool minimiz
 
     cancel_toplevel_open_animation(toplevel, false);
     cancel_toplevel_morph_animation(toplevel, false);
+    cancel_toplevel_switch_animation(toplevel, false);
 
     struct wlr_box geo = toplevel->xdg_toplevel->base->geometry;
     struct wlr_surface *root_surface = toplevel->xdg_toplevel->base->surface;
@@ -6562,6 +7093,7 @@ static void begin_interactive(
 
     cancel_toplevel_open_animation(toplevel, true);
     cancel_toplevel_morph_animation(toplevel, true);
+    cancel_toplevel_switch_animation(toplevel, true);
     toplevel->has_pending_fullscreen_restore = false;
     deactivate_pointer_constraint(server);
 
@@ -6643,6 +7175,7 @@ static void begin_interactive_xwayland(
     if (server->cursor_mode != AGILDO_CURSOR_PASSTHROUGH) {
         return;
     }
+    cancel_xwayland_switch_animation(view, true);
     deactivate_pointer_constraint(server);
 
     server->grab_maximized_pending = false;
@@ -7364,7 +7897,9 @@ static struct wlr_surface *find_active_fullscreen_scanout_surface(
         return NULL;
     }
     struct AgildoServer *server = output->server;
-    if (!wl_list_empty(&server->xdg_popups) || !wl_list_empty(&server->close_anims)) {
+    if (!wl_list_empty(&server->xdg_popups) ||
+        !wl_list_empty(&server->close_anims) ||
+        !wl_list_empty(&server->switch_anims)) {
         return NULL;
     }
     struct AgildoLayerSurface *layer = NULL;
@@ -7584,6 +8119,32 @@ static void server_cursor_button(struct wl_listener *listener, void *data) {
                 server->cursor->y >= (double)oanim->target_box.y &&
                 server->cursor->y < (double)(oanim->target_box.y + oanim->target_box.height)) {
                 cancel_toplevel_open_animation(oanim->toplevel, true);
+                desktop_node_at_ex(
+                    server,
+                    server->cursor->x,
+                    server->cursor->y,
+                    &surface,
+                    &sx,
+                    &sy,
+                    &toplevel,
+                    &xwayland_view,
+                    &layer
+                );
+                break;
+            }
+        }
+    }
+
+    if (layer == NULL && !wl_list_empty(&server->switch_anims)) {
+        struct AgildoSwitchAnim *sanim = NULL;
+        struct AgildoSwitchAnim *stmp = NULL;
+        wl_list_for_each_safe(sanim, stmp, &server->switch_anims, link) {
+            if (!sanim->is_outgoing &&
+                server->cursor->x >= (double)sanim->target_box.x &&
+                server->cursor->x < (double)(sanim->target_box.x + sanim->target_box.width) &&
+                server->cursor->y >= (double)sanim->target_box.y &&
+                server->cursor->y < (double)(sanim->target_box.y + sanim->target_box.height)) {
+                cancel_all_switch_anims(server, true);
                 desktop_node_at_ex(
                     server,
                     server->cursor->x,
@@ -9051,6 +9612,44 @@ static bool tick_toplevel_animations(
         any_active = true;
     }
 
+    struct AgildoSwitchAnim *sanim = NULL;
+    struct AgildoSwitchAnim *stmp = NULL;
+    wl_list_for_each_safe(sanim, stmp, &server->switch_anims, link) {
+        if (!sanim->clock_started) {
+            sanim->start_time = *now;
+            sanim->clock_started = true;
+            any_active = true;
+            continue;
+        }
+
+        double elapsed_ms =
+            (double)(now->tv_sec - sanim->start_time.tv_sec) * 1000.0 +
+            (double)(now->tv_nsec - sanim->start_time.tv_nsec) / 1000000.0;
+        double duration = sanim->duration_ms > 0 ? (double)sanim->duration_ms : 220.0;
+        double t = agildo_clamp01(elapsed_ms / duration);
+        if (t >= 1.0) {
+            uint32_t sid = sanim->toplevel != NULL ? sanim->toplevel->id
+                : (sanim->xwayland_view != NULL ? sanim->xwayland_view->id : 0);
+            wlr_log(
+                WLR_DEBUG,
+                "[agildo:switch_anim] id=%u kind=%s done",
+                sid,
+                sanim->is_outgoing ? "out" : "in"
+            );
+            if (sanim->toplevel != NULL) {
+                cancel_toplevel_switch_animation(sanim->toplevel, true);
+            } else if (sanim->xwayland_view != NULL) {
+                cancel_xwayland_switch_animation(sanim->xwayland_view, true);
+            } else {
+                destroy_switch_anim(sanim);
+            }
+            continue;
+        }
+
+        apply_switch_anim_progress(sanim, t);
+        any_active = true;
+    }
+
     uint64_t now_ms =
         (uint64_t)now->tv_sec * 1000ULL + (uint64_t)(now->tv_nsec / 1000000L);
     struct AgildoMorphAnim *manim = NULL;
@@ -9691,7 +10290,7 @@ static void foreign_handle_request_activate(struct wl_listener *listener, void *
     if (toplevel->minimized) {
         set_toplevel_minimized(toplevel, false);
     } else {
-        focus_toplevel(toplevel);
+        trigger_dock_switch_animation(toplevel->server, toplevel, NULL);
     }
 }
 
@@ -10103,6 +10702,7 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data) {
     }
     cancel_toplevel_open_animation(toplevel, false);
     cancel_toplevel_morph_animation(toplevel, false);
+    cancel_toplevel_switch_animation(toplevel, false);
     if (toplevel->anim_kind != AGILDO_ANIM_NONE) {
         cancel_toplevel_animation(toplevel);
     }
@@ -10339,6 +10939,7 @@ static void xdg_toplevel_destroy(struct wl_listener *listener, void *data) {
     }
     cancel_toplevel_open_animation(toplevel, false);
     cancel_toplevel_morph_animation(toplevel, false);
+    cancel_toplevel_switch_animation(toplevel, false);
     cancel_toplevel_animation(toplevel);
     destroy_foreign_handle(toplevel);
     free(toplevel->thumb_pixels);
@@ -10662,6 +11263,7 @@ static void dispatch_control_command(struct AgildoServer *server, const char *cm
         if (t != NULL && t->mapped && !t->minimized) {
             cancel_toplevel_open_animation(t, true);
             cancel_toplevel_morph_animation(t, true);
+            cancel_toplevel_switch_animation(t, true);
             int nx = arg_x;
             int ny = arg_y;
             clamp_toplevel_position(t, &nx, &ny, true);
@@ -12866,7 +13468,9 @@ static void apply_output_scale_percent(
     wl_list_for_each_safe(tl, tl_tmp, &server->toplevels, link) {
         cancel_toplevel_open_animation(tl, true);
         cancel_toplevel_morph_animation(tl, true);
+        cancel_toplevel_switch_animation(tl, true);
     }
+    cancel_all_switch_anims(server, true);
 
     struct AgildoOutput *output = NULL;
     wl_list_for_each(output, &server->outputs, link) {
@@ -14248,7 +14852,7 @@ static void handle_xdg_activation_request(struct wl_listener *listener, void *da
     if (toplevel->minimized) {
         set_toplevel_minimized(toplevel, false);
     } else {
-        focus_toplevel(toplevel);
+        trigger_dock_switch_animation(toplevel->server, toplevel, NULL);
     }
 }
 
@@ -15164,7 +15768,7 @@ static void xw_foreign_handle_request_activate(struct wl_listener *listener, voi
     if (view->minimized) {
         set_xwayland_minimized(view, false);
     } else {
-        focus_xwayland_view(view);
+        trigger_dock_switch_animation(view->server, NULL, view);
     }
 }
 
@@ -15459,6 +16063,7 @@ static void set_xwayland_maximized(struct AgildoXwaylandView *view, bool maximiz
     if (view->fullscreen || maximize == view->maximized) {
         return;
     }
+    cancel_xwayland_switch_animation(view, true);
     struct AgildoOutput *output = get_xwayland_output(view);
     if (output == NULL) {
         return;
@@ -15540,6 +16145,7 @@ static void set_xwayland_fullscreen(struct AgildoXwaylandView *view, bool fullsc
     if (fullscreen == view->fullscreen) {
         return;
     }
+    cancel_xwayland_switch_animation(view, true);
     struct AgildoOutput *output = get_xwayland_output(view);
     if (output == NULL) {
         return;
@@ -15671,6 +16277,7 @@ static void set_xwayland_minimized(struct AgildoXwaylandView *view, bool minimiz
     if (minimize == view->minimized) {
         return;
     }
+    cancel_xwayland_switch_animation(view, false);
     struct AgildoServer *server = view->server;
     if (view->open_fade_active) {
         float full_alpha = 1.0f;
@@ -15861,6 +16468,7 @@ static void xwayland_cleanup_unmapped(struct AgildoXwaylandView *view) {
     struct AgildoServer *server = view->server;
     view->mapped = false;
     view->open_fade_active = false;
+    cancel_xwayland_switch_animation(view, false);
     cancel_xwayland_animation(view);
 
     if (server->grabbed_xwayland == view) {
@@ -16148,6 +16756,7 @@ static void xwayland_destroy(struct wl_listener *listener, void *data) {
     if (view->mapped) {
         xwayland_cleanup_unmapped(view);
     } else {
+        cancel_xwayland_switch_animation(view, false);
         cancel_xwayland_animation(view);
     }
     if (view->associated) {
@@ -16368,7 +16977,7 @@ static void xwayland_request_activate(struct wl_listener *listener, void *data) 
     if (view->minimized) {
         set_xwayland_minimized(view, false);
     } else {
-        focus_xwayland_view(view);
+        trigger_dock_switch_animation(view->server, NULL, view);
     }
 }
 
@@ -16596,6 +17205,7 @@ AgildoBackend *agildo_backend_create(const AgildoConfig *config) {
     wl_list_init(&server->open_anims);
     wl_list_init(&server->morph_anims);
     wl_list_init(&server->close_anims);
+    wl_list_init(&server->switch_anims);
     wl_list_init(&server->blur_surfaces);
     wl_list_init(&server->keyboards);
     wl_list_init(&server->pointers);
@@ -17070,6 +17680,7 @@ void agildo_backend_destroy(AgildoBackend *backend) {
     destroy_all_open_anims(server);
     destroy_all_morph_anims(server);
     destroy_all_close_anims(server);
+    destroy_all_switch_anims(server);
     struct AgildoXwaylandView *xv_anim_it = NULL;
     wl_list_for_each(xv_anim_it, &server->xwayland_views, link) {
         cancel_xwayland_animation(xv_anim_it);
