@@ -18,8 +18,9 @@ FOREIGN_TEST="${ROOT_DIR}/build/agildo-foreign-test"
 POPUP_TEST="${ROOT_DIR}/build/agildo-popup-test"
 BLUR_TOPBAR_TEST="${ROOT_DIR}/build/agildo-blur-topbar-test"
 XWAYLAND_STEAM_TEST="${ROOT_DIR}/build/agildo-xwayland-steam-test"
+XWAYLAND_SCALE_TEST="${ROOT_DIR}/build/agildo-xwayland-scale-test"
 
-if [[ ! -x "$BIN" ]] || [[ ! -x "$FOREIGN_TEST" ]] || [[ ! -x "$POPUP_TEST" ]] || [[ ! -x "$BLUR_TOPBAR_TEST" ]] || [[ ! -x "$XWAYLAND_STEAM_TEST" ]]; then
+if [[ ! -x "$BIN" ]] || [[ ! -x "$FOREIGN_TEST" ]] || [[ ! -x "$POPUP_TEST" ]] || [[ ! -x "$BLUR_TOPBAR_TEST" ]] || [[ ! -x "$XWAYLAND_STEAM_TEST" ]] || [[ ! -x "$XWAYLAND_SCALE_TEST" ]]; then
     echo "ERRO: Binario de teste nao encontrado em ${ROOT_DIR}/build" >&2
     exit 1
 fi
@@ -359,6 +360,20 @@ wait_for_log '\[agildo:xw_thumb\] id=[0-9]+ size=[0-9]+x[0-9]+ force=1' 20
 wait_for_log '\[agildo:xw_anim\] id=[0-9]+ type=minimize done' 30
 wait_for_log '\[agildo:xw_anim\] id=[0-9]+ type=restore done' 30
 echo "[smoke] PASS: XWayland Steam (minimizar/restaurar com animacao, miniatura preservada e popups override_redirect filtrados)"
+step_pause
+
+# 4a-quater. Teste de escala independente por app XWayland (regras exact/wildcard, popups OR, clique preciso e persistencia)
+WAYLAND_DISPLAY="$SOCKET_NAME" DISPLAY="$X_DISPLAY" timeout 15s "$XWAYLAND_SCALE_TEST" --fifo "$FIFO"
+wait_for_log '\[agildo:xw_scale\] default_scale=125' 20
+wait_for_log '\[agildo:xw_scale\] rule upsert match=class pattern='\''steam'\'' scale=150' 20
+wait_for_log '\[agildo:xw_scale\] rule upsert match=class pattern='\''steam_app_\*'\'' scale=100' 20
+wait_for_log '\[agildo:xw_scale\] rule upsert match=class pattern='\''steam'\'' scale=200' 20
+if [[ ! -f "$CFG_JSON" ]] || [[ -f "${CFG_JSON}.tmp" ]] || ! grep -q '"xwayland_default_scale": 125' "$CFG_JSON" || ! grep -q '"steam"' "$CFG_JSON" || ! grep -q '"steam_app_\*"' "$CFG_JSON"; then
+    echo "ERRO: persistencia de xwayland_scale_rules ausente ou .tmp residual em ${CFG_JSON}" >&2
+    cat "$CFG_JSON" >&2 || true
+    exit 1
+fi
+echo "[smoke] PASS: XWayland per-app scale (steam 150%->200%, popup OR, maximize 640x360, wildcard steam_app_* 100%, persistencia atomica)"
 step_pause
 
 # 4b. Clique no fundo (desktop ativo) e persistencia de window_positions.json

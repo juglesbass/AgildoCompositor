@@ -42,6 +42,10 @@ set(XDG_SHELL_XML "/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml")
 set(XDG_SHELL_CLIENT_H "${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-client-protocol.h")
 set(XDG_SHELL_CLIENT_C "${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-client-protocol.c")
 
+set(XDG_OUTPUT_XML "/usr/share/wayland-protocols/unstable/xdg-output/xdg-output-unstable-v1.xml")
+set(XDG_OUTPUT_PROTOCOL_H "${CMAKE_CURRENT_BINARY_DIR}/xdg-output-unstable-v1-protocol.h")
+set(XDG_OUTPUT_PROTOCOL_C "${CMAKE_CURRENT_BINARY_DIR}/xdg-output-unstable-v1-protocol.c")
+
 add_custom_command(
     OUTPUT "${LAYER_SHELL_PROTOCOL_H}"
     COMMAND "${WAYLAND_SCANNER}" server-header "${LAYER_SHELL_XML}" "${LAYER_SHELL_PROTOCOL_H}"
@@ -112,12 +116,28 @@ add_custom_command(
     COMMENT "Gerando xdg-shell-client-protocol.c"
 )
 
+add_custom_command(
+    OUTPUT "${XDG_OUTPUT_PROTOCOL_H}"
+    COMMAND "${WAYLAND_SCANNER}" server-header "${XDG_OUTPUT_XML}" "${XDG_OUTPUT_PROTOCOL_H}"
+    DEPENDS "${XDG_OUTPUT_XML}"
+    COMMENT "Gerando xdg-output-unstable-v1-protocol.h"
+)
+
+add_custom_command(
+    OUTPUT "${XDG_OUTPUT_PROTOCOL_C}"
+    COMMAND "${WAYLAND_SCANNER}" private-code "${XDG_OUTPUT_XML}" "${XDG_OUTPUT_PROTOCOL_C}"
+    DEPENDS "${XDG_OUTPUT_XML}"
+    COMMENT "Gerando xdg-output-unstable-v1-protocol.c"
+)
+
 add_library(agildo_wlr_bridge STATIC
     src/wlr_bridge.c
     src/blur_gles2.c
     "${LAYER_SHELL_PROTOCOL_H}"
     "${AGILDO_SHELL_SERVER_H}"
     "${AGILDO_SHELL_PROTOCOL_C}"
+    "${XDG_OUTPUT_PROTOCOL_H}"
+    "${XDG_OUTPUT_PROTOCOL_C}"
 )
 
 target_include_directories(agildo_wlr_bridge
@@ -268,6 +288,32 @@ target_compile_options(agildo-xwayland-steam-test
 )
 
 target_link_libraries(agildo-xwayland-steam-test
+    PRIVATE
+        PkgConfig::WAYLAND_CLIENT
+        PkgConfig::XCB
+)
+
+add_executable(agildo-xwayland-scale-test
+    tests/xwayland_scale_test.c
+    "${FOREIGN_TOPLEVEL_CLIENT_H}"
+    "${FOREIGN_TOPLEVEL_CLIENT_C}"
+    "${AGILDO_SHELL_CLIENT_H}"
+    "${AGILDO_SHELL_PROTOCOL_C}"
+)
+
+target_include_directories(agildo-xwayland-scale-test
+    PRIVATE
+        ${CMAKE_CURRENT_BINARY_DIR}
+)
+
+target_compile_options(agildo-xwayland-scale-test
+    PRIVATE
+        -Wall
+        -Wextra
+        -Wno-unused-parameter
+)
+
+target_link_libraries(agildo-xwayland-scale-test
     PRIVATE
         PkgConfig::WAYLAND_CLIENT
         PkgConfig::XCB
