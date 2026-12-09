@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=System Settings
+Name[pt_BR]=Configurações do Sistema
+Name[pt_PT]=Definições do Sistema
+GenericName=Compositor and System Settings
+GenericName[pt_BR]=Configurações do Compositor e do Sistema
+GenericName[pt_PT]=Definições do Compositor e do Sistema
+Comment=Configure AgildoCompositor displays, appearance, XWayland rules, input and effects
+Comment[pt_BR]=Configure telas, aparência, regras XWayland, entrada e efeitos do AgildoCompositor
+Comment[pt_PT]=Configure ecrãs, aparência, regras XWayland, entrada e efeitos do AgildoCompositor
+Exec=agildo-settings
+Icon=agildo-settings
+Terminal=false
+Categories=Settings;System;Qt;
+Keywords=settings;config;display;xwayland;wallpaper;mouse;keyboard;
+Keywords[pt_BR]=configuracoes;ajustes;tela;xwayland;wallpaper;mouse;teclado;efeitos;
+StartupNotify=true
+SingleMainWindow=true

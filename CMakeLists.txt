@@ -371,3 +371,9 @@ target_link_libraries(agildo-settings-protocol-test
     PRIVATE
         PkgConfig::WAYLAND_CLIENT
 )
+
+option(AGILDO_BUILD_SETTINGS "Build native agildo-settings Qt6/QML application" ON)
+
+if(AGILDO_BUILD_SETTINGS)
+    add_subdirectory(settings)
+endif()
