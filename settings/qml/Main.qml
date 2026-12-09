@@ -102,6 +102,20 @@ ApplicationWindow {
         navigateToPage(typeof initialPage === "string" && initialPage.length > 0 ? initialPage : "appearance")
     }
 
+    Binding {
+        target: Theme
+        property: "dark"
+        value: systemInfo.themeMode === 1
+               ? true
+               : (systemInfo.themeMode === 2 ? false : systemAppearance.preferDark)
+    }
+
+    Binding {
+        target: Theme
+        property: "reduceMotion"
+        value: systemInfo.reduceMotion
+    }
+
     Shortcut {
         sequence: StandardKey.Find
         onActivated: searchField.forceActiveFocus()
@@ -361,7 +375,10 @@ ApplicationWindow {
                         Button {
                             id: reconnectBtn
                             text: qsTr("Reconectar")
-                            onClicked: compositorSettings.reconnect()
+                            onClicked: {
+                                compositorSettings.reconnect()
+                                outputManager.reconnect()
+                            }
                             background: Rectangle {
                                 radius: Theme.radiusSm
                                 color: reconnectBtn.hovered ? Theme.controlHoverBg : Theme.controlBg
@@ -394,7 +411,7 @@ ApplicationWindow {
                             property: "opacity"
                             from: 0.0
                             to: 1.0
-                            duration: 130
+                            duration: Theme.animShort
                             easing.type: Easing.OutCubic
                         }
                     }
@@ -403,7 +420,7 @@ ApplicationWindow {
                             property: "opacity"
                             from: 1.0
                             to: 0.0
-                            duration: 90
+                            duration: Theme.animFast
                             easing.type: Easing.InCubic
                         }
                     }

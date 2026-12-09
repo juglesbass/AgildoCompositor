@@ -4,8 +4,11 @@ import QtQuick
 QtObject {
     id: theme
 
-    // Detecta esquema escuro do sistema; permite alternancia manual se desejado.
+    // Detecta esquema escuro do sistema; permite alternancia manual e reducao de movimento.
     property bool dark: Qt.styleHints.colorScheme === Qt.ColorScheme.Dark
+    property bool reduceMotion: false
+    readonly property int animShort: reduceMotion ? 0 : 130
+    readonly property int animFast: reduceMotion ? 0 : 85
 
     // Superficies e fundos (tokens baseados em DockTheme / DockSettingsWindow)
     readonly property color windowBg: dark ? "#16181F" : "#F3F4F7"

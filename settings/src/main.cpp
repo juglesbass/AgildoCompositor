@@ -1,5 +1,8 @@
 #include "compositor_settings_client.h"
+#include "output_manager_client.h"
 #include "single_instance.h"
+#include "system_appearance_controller.h"
+#include "system_info_helper.h"
 
 #include <QCommandLineOption>
 #include <QCommandLineParser>
@@ -47,6 +50,7 @@ QString normalizePageId(const QString &raw)
 
 int main(int argc, char *argv[])
 {
+    QGuiApplication::setHighDpiScaleFactorRoundingPolicy(Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
     QQuickStyle::setStyle(QStringLiteral("Basic"));
 
     QGuiApplication app(argc, argv);
@@ -92,9 +96,15 @@ int main(int argc, char *argv[])
     }
 
     AgildoSettings::CompositorSettingsClient compositorSettings;
+    AgildoSettings::OutputManagerClient outputManager;
+    AgildoSettings::SystemAppearanceController systemAppearance;
+    AgildoSettings::SystemInfoHelper systemInfo;
 
     QQmlApplicationEngine engine;
     engine.rootContext()->setContextProperty(QStringLiteral("compositorSettings"), &compositorSettings);
+    engine.rootContext()->setContextProperty(QStringLiteral("outputManager"), &outputManager);
+    engine.rootContext()->setContextProperty(QStringLiteral("systemAppearance"), &systemAppearance);
+    engine.rootContext()->setContextProperty(QStringLiteral("systemInfo"), &systemInfo);
     engine.rootContext()->setContextProperty(QStringLiteral("initialPage"),
                                              requestedPage.isEmpty() ? QStringLiteral("appearance") : requestedPage);
     engine.rootContext()->setContextProperty(QStringLiteral("appVersion"), QStringLiteral(AGILDO_SETTINGS_VERSION));

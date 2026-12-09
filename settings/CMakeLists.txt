@@ -9,6 +9,7 @@ find_package(Qt6 REQUIRED COMPONENTS
     QuickControls2
     WaylandClient
     Network
+    DBus
     LinguistTools
 )
 
@@ -23,22 +24,31 @@ set(AGILDO_SETTINGS_SOURCES
     src/single_instance.cpp
     src/compositor_settings_client.h
     src/compositor_settings_client.cpp
+    src/output_manager_client.h
+    src/output_manager_client.cpp
+    src/system_appearance_controller.h
+    src/system_appearance_controller.cpp
+    src/system_info_helper.h
+    src/system_info_helper.cpp
 )
 
 add_executable(agildo-settings
     ${AGILDO_SETTINGS_SOURCES}
 )
 
-# Reutiliza diretamente o protocolo unico do compositor, sem duplicar XML.
+# Reutiliza diretamente os protocolos unicos do compositor, sem duplicar XML.
 qt6_generate_wayland_protocol_client_sources(agildo-settings
     FILES
         "${CMAKE_SOURCE_DIR}/protocols/agildo-settings-v1.xml"
+        "${CMAKE_SOURCE_DIR}/protocols/wlr-output-management-unstable-v1.xml"
 )
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     set_source_files_properties(
         "${CMAKE_CURRENT_BINARY_DIR}/qwayland-agildo-settings-v1.cpp"
         "${CMAKE_CURRENT_BINARY_DIR}/wayland-agildo-settings-v1-protocol.c"
+        "${CMAKE_CURRENT_BINARY_DIR}/qwayland-wlr-output-management-unstable-v1.cpp"
+        "${CMAKE_CURRENT_BINARY_DIR}/wayland-wlr-output-management-unstable-v1-protocol.c"
         PROPERTIES COMPILE_OPTIONS "-Wno-shadow;-Wno-unused-parameter"
     )
 endif()
@@ -71,6 +81,7 @@ target_link_libraries(agildo-settings
         Qt6::QuickControls2
         Qt6::WaylandClient
         Qt6::Network
+        Qt6::DBus
         PkgConfig::WAYLAND_CLIENT
 )
 
