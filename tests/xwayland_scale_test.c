@@ -43,6 +43,7 @@ struct TestToplevel {
 struct TestApp {
     struct wl_display *display;
     struct wl_registry *registry;
+    struct wl_seat *seat;
     struct zwlr_foreign_toplevel_manager_v1 *manager;
     struct TestToplevel *toplevels;
 };
@@ -176,6 +177,8 @@ static void reg_global(
             reg, name, &zwlr_foreign_toplevel_manager_v1_interface, v
         );
         zwlr_foreign_toplevel_manager_v1_add_listener(app->manager, &mgr_listener, app);
+    } else if (strcmp(interface, wl_seat_interface.name) == 0 && app->seat == NULL) {
+        app->seat = wl_registry_bind(reg, name, &wl_seat_interface, 1);
     }
 }
 
@@ -788,6 +791,85 @@ static int run_hidpi_suite(
     }
 
     xcb_destroy_window(conn, win_game);
+    xcb_flush(conn);
+    pump_wayland(app, 120);
+
+    /* (d) Repeated dock switches (including rapid mid-animation interruption) preserve XWayland logical_factor */
+    if (app->seat == NULL) {
+        fprintf(stderr, "xwayland_scale_test: wl_seat ausente para testar activate.\n");
+        return 1;
+    }
+    if (!send_fifo(fifo_path, "xw_rule_set class steam 150\n")) {
+        return 1;
+    }
+    pump_wayland(app, 100);
+
+    xcb_window_t w_sw_game = create_x11_window(
+        conn, screen, 0, 0, win_w, win_h, "steam_app_1091500", "Switch Game", false
+    );
+    pump_wayland(app, 160);
+    xcb_window_t w_sw_steam = create_x11_window(
+        conn, screen, 0, 0, win_w, win_h, "steam", "Switch Steam", false
+    );
+    pump_wayland(app, 200);
+
+    struct TestToplevel *tl_sw_g = find_toplevel_by_app_id(app, "steam_app_1091500");
+    struct TestToplevel *tl_sw_s = find_toplevel_by_app_id(app, "steam");
+    if (tl_sw_g == NULL || tl_sw_s == NULL || tl_sw_g->handle == NULL || tl_sw_s->handle == NULL) {
+        fprintf(stderr, "xwayland_scale_test: handles ausentes no subteste (d).\n");
+        return 1;
+    }
+
+    zwlr_foreign_toplevel_handle_v1_activate(tl_sw_g->handle, app->seat);
+    wl_display_flush(app->display);
+    pump_wayland(app, 80);
+    zwlr_foreign_toplevel_handle_v1_activate(tl_sw_s->handle, app->seat);
+    wl_display_flush(app->display);
+    pump_wayland(app, 80);
+    zwlr_foreign_toplevel_handle_v1_activate(tl_sw_g->handle, app->seat);
+    wl_display_flush(app->display);
+    pump_wayland(app, 380);
+
+    if (!get_x11_window_root_rect(conn, screen, w_sw_game, &sx, &sy, &sw, &sh)) {
+        return 1;
+    }
+    if (!click_and_verify(
+            app,
+            conn,
+            w_sw_game,
+            fifo_path,
+            (int)lround((double)(sx + click_in_x) * vs_100),
+            (int)lround((double)(sy + click_in_y) * vs_100),
+            click_in_x,
+            click_in_y,
+            "hidpi_switch_game_100"
+        )) {
+        return 1;
+    }
+
+    zwlr_foreign_toplevel_handle_v1_activate(tl_sw_s->handle, app->seat);
+    wl_display_flush(app->display);
+    pump_wayland(app, 380);
+
+    if (!get_x11_window_root_rect(conn, screen, w_sw_steam, &sx, &sy, &sw, &sh)) {
+        return 1;
+    }
+    if (!click_and_verify(
+            app,
+            conn,
+            w_sw_steam,
+            fifo_path,
+            (int)lround((double)(sx + click_in_x) * vs_150),
+            (int)lround((double)(sy + click_in_y) * vs_150),
+            click_in_x,
+            click_in_y,
+            "hidpi_switch_steam_150"
+        )) {
+        return 1;
+    }
+
+    xcb_destroy_window(conn, w_sw_steam);
+    xcb_destroy_window(conn, w_sw_game);
     xcb_flush(conn);
     pump_wayland(app, 100);
     return 0;

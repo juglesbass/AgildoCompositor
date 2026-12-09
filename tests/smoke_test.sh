@@ -285,10 +285,10 @@ wait_for_log '\[agildo:anim\] id=2 type=restore start' 20
 wait_for_log '\[agildo:anim\] id=2 type=restore done' 30
 wait_for_log '\[agildo:foreign\] request_minimize id=2 .* minimized=1' 20
 wait_for_log '\[agildo:foreign\] request_minimize id=2 .* minimized=0' 20
-wait_for_log '\[agildo:switch_anim\] id=1 kind=in dir=1 ' 20
-wait_for_log '\[agildo:switch_anim\] id=1 kind=in done' 30
-wait_for_log '\[agildo:switch_anim\] id=2 kind=in dir=-1 ' 20
-wait_for_log '\[agildo:switch_anim\] id=2 kind=in done' 30
+wait_for_log '\[agildo:switch_anim\] id=1 start .* duration_ms=280' 20
+wait_for_log '\[agildo:switch_anim\] id=1 done' 30
+wait_for_log '\[agildo:switch_anim\] id=2 start .* duration_ms=280' 20
+wait_for_log '\[agildo:switch_anim\] id=2 done' 30
 if grep -Eq '\[agildo:(unmap|destroy)\] id=2' "$LOG"; then
     echo "ERRO: Janela id=2 foi fechada/unmapped durante o ciclo de minimizar/restaurar!" >&2
     cat "$LOG" >&2

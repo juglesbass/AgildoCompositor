@@ -584,7 +584,7 @@ int main(int argc, char **argv) {
         if (!wait_for_condition(&app, other, seq, false, true)) {
             return 1;
         }
-        sleep_ms(300);
+        sleep_ms(380);
         wl_display_roundtrip(app.display);
 
         seq = target->done_seq;
@@ -593,7 +593,7 @@ int main(int argc, char **argv) {
         if (!wait_for_condition(&app, target, seq, false, true)) {
             return 1;
         }
-        sleep_ms(300);
+        sleep_ms(380);
         wl_display_roundtrip(app.display);
     }
 
