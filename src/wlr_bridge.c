@@ -1,5 +1,6 @@
 #include "wlr_bridge.h"
 #include "agildo-shell-v1-protocol.h"
+#include "agildo-settings-v1-protocol.h"
 #include "blur_gles2.h"
 
 #include <ctype.h>
@@ -7,6 +8,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
+#include <json-c/json.h>
 #include <linux/input-event-codes.h>
 #include <math.h>
 #include <signal.h>
@@ -323,6 +325,8 @@ struct AgildoServer {
 
     struct wl_global *agildo_shell_global;
     struct wl_list agildo_shell_resources;
+    struct wl_global *agildo_settings_global;
+    struct wl_list agildo_settings_resources;
     struct AgildoDockGeometry dock_geom;
     bool has_sent_occlusion;
     bool last_dock_occluded;
@@ -418,6 +422,12 @@ struct AgildoServer {
     char *positions_path;
     bool listeners_attached;
     bool destroying;
+};
+
+struct AgildoSettingsClient {
+    struct wl_list link;
+    struct AgildoServer *server;
+    struct wl_resource *resource;
 };
 
 struct AgildoOutput {
@@ -863,6 +873,20 @@ static bool remove_xwayland_scale_rule(
     enum AgildoXwaylandMatchType match_type,
     bool persist
 );
+static bool clear_xwayland_scale_rules(struct AgildoServer *server, bool persist);
+static void apply_minimize_effect(
+    struct AgildoServer *server,
+    uint32_t effect_mode,
+    bool persist
+);
+static void broadcast_settings_output_scale(struct AgildoServer *server);
+static void broadcast_settings_minimize_effect(struct AgildoServer *server);
+static void broadcast_settings_wallpaper(struct AgildoServer *server);
+static void broadcast_settings_cursor_config(struct AgildoServer *server);
+static void broadcast_settings_pointer_config(struct AgildoServer *server);
+static void broadcast_settings_keyboard_config(struct AgildoServer *server);
+static void broadcast_settings_xwayland_default_scale(struct AgildoServer *server);
+static void broadcast_settings_xwayland_rules(struct AgildoServer *server);
 static void reapply_all_xwayland_scales(struct AgildoServer *server);
 static void apply_xwayland_scale_for_view(struct AgildoXwaylandView *view, bool reconfigure);
 static void free_xwayland_scale_rules(struct AgildoServer *server);
@@ -2333,269 +2357,158 @@ static bool upsert_xwayland_scale_rule_internal(
     return true;
 }
 
-static const char *skip_json_value(const char *p) {
-    p = skip_json_ws(p);
-    if (p == NULL || *p == '\0') {
-        return NULL;
+static bool json_get_int64_field(
+    struct json_object *obj,
+    const char *key,
+    int64_t *out_val
+) {
+    struct json_object *val = NULL;
+    if (obj == NULL || key == NULL || out_val == NULL ||
+        !json_object_object_get_ex(obj, key, &val) || val == NULL) {
+        return false;
     }
-    if (*p == '"') {
-        char tmp[2048];
-        return parse_json_string(p, tmp, sizeof(tmp));
+    if (json_object_is_type(val, json_type_int)) {
+        *out_val = json_object_get_int64(val);
+        return true;
     }
-    if (*p == '{' || *p == '[') {
-        char open_ch = *p;
-        char close_ch = (open_ch == '{') ? '}' : ']';
-        int depth = 1;
-        ++p;
-        while (*p != '\0' && depth > 0) {
-            if (*p == '"') {
-                char tmp[2048];
-                const char *after = parse_json_string(p, tmp, sizeof(tmp));
-                if (after == NULL) {
-                    return NULL;
-                }
-                p = after;
-                continue;
-            }
-            if (*p == open_ch) {
-                ++depth;
-            } else if (*p == close_ch) {
-                --depth;
-            }
-            ++p;
-        }
-        return (depth == 0) ? p : NULL;
+    if (json_object_is_type(val, json_type_boolean)) {
+        *out_val = json_object_get_boolean(val) ? 1 : 0;
+        return true;
     }
-    while (*p != '\0' && *p != ',' && *p != '}' && *p != ']' &&
-           !isspace((unsigned char)*p)) {
-        ++p;
-    }
-    return p;
+    return false;
 }
 
-static const char *parse_xwayland_scale_rules_json(
-    struct AgildoServer *server,
-    const char *p
+static bool json_get_string_field(
+    struct json_object *obj,
+    const char *key,
+    const char **out_str
 ) {
-    p = skip_json_ws(p);
-    if (*p != '[') {
-        return skip_json_value(p);
+    struct json_object *val = NULL;
+    if (obj == NULL || key == NULL || out_str == NULL ||
+        !json_object_object_get_ex(obj, key, &val) || val == NULL) {
+        return false;
     }
-    ++p;
-    for (;;) {
-        p = skip_json_ws(p);
-        if (p == NULL || *p == '\0') {
-            return NULL;
-        }
-        if (*p == ']') {
-            return p + 1;
-        }
-        if (*p == ',') {
-            ++p;
-            continue;
-        }
-        if (*p != '{') {
-            p = skip_json_value(p);
-            if (p == NULL) {
-                return NULL;
-            }
-            continue;
-        }
-        ++p;
-        char pattern[512] = {0};
-        enum AgildoXwaylandMatchType match_type = AGILDO_XW_MATCH_CLASS;
-        uint32_t scale_percent = 0u;
-        bool has_pattern = false;
-        bool has_scale = false;
-        for (;;) {
-            p = skip_json_ws(p);
-            if (p == NULL || *p == '\0') {
-                return NULL;
-            }
-            if (*p == '}') {
-                ++p;
-                break;
-            }
-            if (*p == ',') {
-                ++p;
-                continue;
-            }
-            char key[64];
-            p = parse_json_string(p, key, sizeof(key));
-            if (p == NULL) {
-                return NULL;
-            }
-            p = skip_json_ws(p);
-            if (*p != ':') {
-                return NULL;
-            }
-            ++p;
-            p = skip_json_ws(p);
-            if (*p == '"') {
-                char strval[512];
-                p = parse_json_string(p, strval, sizeof(strval));
-                if (p == NULL) {
-                    return NULL;
-                }
-                if (strcmp(key, "pattern") == 0 && strval[0] != '\0') {
-                    snprintf(pattern, sizeof(pattern), "%s", strval);
-                    has_pattern = true;
-                } else if (strcmp(key, "match") == 0) {
-                    match_type = xw_match_type_from_str(strval);
-                }
-            } else if (*p == '-' || isdigit((unsigned char)*p)) {
-                char *endptr = NULL;
-                long val = strtol(p, &endptr, 10);
-                if (endptr == p) {
-                    return NULL;
-                }
-                p = endptr;
-                if (strcmp(key, "scale_percent") == 0 && val >= 0 && val <= 1000) {
-                    scale_percent = clamp_xwayland_scale_percent_u32((uint32_t)val);
-                    has_scale = true;
-                }
-            } else {
-                p = skip_json_value(p);
-                if (p == NULL) {
-                    return NULL;
-                }
-            }
-        }
-        if (has_pattern && has_scale) {
-            upsert_xwayland_scale_rule_internal(
-                server, pattern, match_type, scale_percent
-            );
-        }
+    if (!json_object_is_type(val, json_type_string)) {
+        return false;
     }
+    *out_str = json_object_get_string(val);
+    return *out_str != NULL;
 }
 
 static void load_compositor_config(struct AgildoServer *server) {
     if (server == NULL || server->compositor_config_path == NULL) {
         return;
     }
-    FILE *fp = fopen(server->compositor_config_path, "rb");
-    if (fp == NULL) {
+    struct stat st = {0};
+    if (stat(server->compositor_config_path, &st) != 0 ||
+        !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 262144) {
         return;
     }
-    if (fseek(fp, 0, SEEK_END) != 0) {
-        fclose(fp);
+    struct json_object *root = json_object_from_file(server->compositor_config_path);
+    if (root == NULL) {
+        wlr_log(
+            WLR_INFO,
+            "[agildo:config] falha ao parsear JSON '%s'",
+            server->compositor_config_path
+        );
         return;
     }
-    long sz = ftell(fp);
-    if (sz <= 0 || sz > 65536) {
-        fclose(fp);
+    if (!json_object_is_type(root, json_type_object)) {
+        json_object_put(root);
         return;
     }
-    rewind(fp);
-    char *buf = malloc((size_t)sz + 1u);
-    if (buf == NULL) {
-        fclose(fp);
-        return;
-    }
-    size_t nread = fread(buf, 1, (size_t)sz, fp);
-    fclose(fp);
-    buf[nread] = '\0';
 
-    const char *p = skip_json_ws(buf);
-    if (*p == '{') {
-        ++p;
-        for (;;) {
-            p = skip_json_ws(p);
-            if (*p == '\0' || *p == '}') {
-                break;
-            }
-            if (*p == ',') {
-                ++p;
+    const char *strval = NULL;
+    if (json_get_string_field(root, "wallpaper_path", &strval) && strval[0] != '\0') {
+        free(server->saved_wallpaper_path);
+        server->saved_wallpaper_path = strdup(strval);
+    }
+    if (json_get_string_field(root, "cursor_theme", &strval)) {
+        free(server->cursor_theme);
+        server->cursor_theme = strval[0] != '\0' ? strdup(strval) : NULL;
+    }
+    if (json_get_string_field(root, "keyboard_layout", &strval) && strval[0] != '\0') {
+        free(server->xkb_layout);
+        server->xkb_layout = strdup(strval);
+        server->has_saved_keyboard_config = true;
+    }
+    if (json_get_string_field(root, "keyboard_variant", &strval)) {
+        free(server->xkb_variant);
+        server->xkb_variant = strval[0] != '\0' ? strdup(strval) : NULL;
+        server->has_saved_keyboard_config = true;
+    }
+
+    int64_t val = 0;
+    if (json_get_int64_field(root, "scale_percent", &val) && val >= 100 && val <= 300) {
+        server->has_saved_scale_percent = true;
+        server->saved_scale_percent = (uint32_t)val;
+    }
+    if (json_get_int64_field(root, "minimize_effect", &val)) {
+        server->minimize_effect =
+            (val == AGILDO_SHELL_V1_MINIMIZE_EFFECT_SQUASH) ? 1u : 0u;
+    }
+    if (json_get_int64_field(root, "cursor_size", &val) && val >= 16 && val <= 64) {
+        server->cursor_size = (uint32_t)val;
+        server->has_saved_cursor_size = true;
+    }
+    if (json_get_int64_field(root, "pointer_speed_percent", &val) &&
+        val >= -100 && val <= 100) {
+        server->pointer_speed_percent = (int32_t)val;
+    }
+    if (json_get_int64_field(root, "pointer_accel_profile", &val)) {
+        server->pointer_accel_profile = (val == 1) ? 1u : 0u;
+    }
+    if (json_get_int64_field(root, "natural_scroll", &val)) {
+        server->natural_scroll = (val != 0);
+    }
+    if (json_get_int64_field(root, "tap_to_click", &val)) {
+        server->tap_to_click = (val != 0);
+    }
+    if (json_get_int64_field(root, "repeat_rate", &val) && val >= 10 && val <= 100) {
+        server->repeat_rate = (int32_t)val;
+        server->has_saved_keyboard_config = true;
+    }
+    if (json_get_int64_field(root, "repeat_delay", &val) && val >= 150 && val <= 1500) {
+        server->repeat_delay = (int32_t)val;
+        server->has_saved_keyboard_config = true;
+    }
+    if (json_get_int64_field(root, "xwayland_default_scale", &val) &&
+        val >= 0 && val <= 1000) {
+        server->xwayland_default_scale_percent =
+            clamp_xwayland_scale_percent_u32((uint32_t)val);
+    }
+
+    struct json_object *rules_arr = NULL;
+    if (json_object_object_get_ex(root, "xwayland_scale_rules", &rules_arr) &&
+        rules_arr != NULL && json_object_is_type(rules_arr, json_type_array)) {
+        size_t len = json_object_array_length(rules_arr);
+        for (size_t i = 0; i < len; ++i) {
+            struct json_object *item = json_object_array_get_idx(rules_arr, i);
+            if (item == NULL || !json_object_is_type(item, json_type_object)) {
                 continue;
             }
-            char key[64];
-            p = parse_json_string(p, key, sizeof(key));
-            if (p == NULL) {
-                break;
+            const char *pattern = NULL;
+            const char *match_str = "class";
+            int64_t rscale = -1;
+            if (!json_get_string_field(item, "pattern", &pattern) ||
+                pattern[0] == '\0' || strlen(pattern) >= 256) {
+                continue;
             }
-            p = skip_json_ws(p);
-            if (*p != ':') {
-                break;
+            json_get_string_field(item, "match", &match_str);
+            if (!json_get_int64_field(item, "scale_percent", &rscale) ||
+                rscale < 0 || rscale > 1000) {
+                continue;
             }
-            ++p;
-            p = skip_json_ws(p);
-            if (*p == '"') {
-                char strval[2048];
-                p = parse_json_string(p, strval, sizeof(strval));
-                if (p == NULL) {
-                    break;
-                }
-                if (strcmp(key, "wallpaper_path") == 0 && strval[0] != '\0') {
-                    free(server->saved_wallpaper_path);
-                    server->saved_wallpaper_path = strdup(strval);
-                } else if (strcmp(key, "cursor_theme") == 0) {
-                    free(server->cursor_theme);
-                    server->cursor_theme = strval[0] != '\0' ? strdup(strval) : NULL;
-                } else if (strcmp(key, "keyboard_layout") == 0 && strval[0] != '\0') {
-                    free(server->xkb_layout);
-                    server->xkb_layout = strdup(strval);
-                    server->has_saved_keyboard_config = true;
-                } else if (strcmp(key, "keyboard_variant") == 0) {
-                    free(server->xkb_variant);
-                    server->xkb_variant = strval[0] != '\0' ? strdup(strval) : NULL;
-                    server->has_saved_keyboard_config = true;
-                }
-            } else if (*p == '[') {
-                if (strcmp(key, "xwayland_scale_rules") == 0) {
-                    p = parse_xwayland_scale_rules_json(server, p);
-                    if (p == NULL) {
-                        break;
-                    }
-                } else {
-                    p = skip_json_value(p);
-                    if (p == NULL) {
-                        break;
-                    }
-                }
-            } else if (*p == '-' || isdigit((unsigned char)*p)) {
-                char *endptr = NULL;
-                long val = strtol(p, &endptr, 10);
-                if (endptr == p) {
-                    break;
-                }
-                p = endptr;
-                if (strcmp(key, "scale_percent") == 0 && val >= 100 && val <= 300) {
-                    server->has_saved_scale_percent = true;
-                    server->saved_scale_percent = (uint32_t)val;
-                } else if (strcmp(key, "minimize_effect") == 0) {
-                    server->minimize_effect =
-                        (val == AGILDO_SHELL_V1_MINIMIZE_EFFECT_SQUASH) ? 1u : 0u;
-                } else if (strcmp(key, "cursor_size") == 0 && val >= 16 && val <= 64) {
-                    server->cursor_size = (uint32_t)val;
-                    server->has_saved_cursor_size = true;
-                } else if (strcmp(key, "pointer_speed_percent") == 0 && val >= -100 && val <= 100) {
-                    server->pointer_speed_percent = (int32_t)val;
-                } else if (strcmp(key, "pointer_accel_profile") == 0) {
-                    server->pointer_accel_profile = (val == 1) ? 1u : 0u;
-                } else if (strcmp(key, "natural_scroll") == 0) {
-                    server->natural_scroll = (val != 0);
-                } else if (strcmp(key, "tap_to_click") == 0) {
-                    server->tap_to_click = (val != 0);
-                } else if (strcmp(key, "repeat_rate") == 0 && val >= 10 && val <= 100) {
-                    server->repeat_rate = (int32_t)val;
-                    server->has_saved_keyboard_config = true;
-                } else if (strcmp(key, "repeat_delay") == 0 && val >= 150 && val <= 1500) {
-                    server->repeat_delay = (int32_t)val;
-                    server->has_saved_keyboard_config = true;
-                } else if (strcmp(key, "xwayland_default_scale") == 0 &&
-                           val >= 0 && val <= 1000) {
-                    server->xwayland_default_scale_percent =
-                        clamp_xwayland_scale_percent_u32((uint32_t)val);
-                }
-            } else {
-                p = skip_json_value(p);
-                if (p == NULL) {
-                    break;
-                }
-            }
+            upsert_xwayland_scale_rule_internal(
+                server,
+                pattern,
+                xw_match_type_from_str(match_str),
+                clamp_xwayland_scale_percent_u32((uint32_t)rscale)
+            );
         }
     }
-    free(buf);
+
+    json_object_put(root);
     wlr_log(
         WLR_DEBUG,
         "[agildo:config] loaded '%s' saved_scale=%u (has=%d) minimize_effect=%u saved_wallpaper='%s' cursor='%s'@%u xw_default=%u xw_rules=%zu",
@@ -2618,18 +2531,11 @@ static void write_compositor_config(struct AgildoServer *server) {
     if (!ensure_parent_dirs(server->compositor_config_path)) {
         return;
     }
-    size_t path_len = strlen(server->compositor_config_path);
-    char *tmp_path = malloc(path_len + 8u);
-    if (tmp_path == NULL) {
+    struct json_object *root = json_object_new_object();
+    if (root == NULL) {
         return;
     }
-    snprintf(tmp_path, path_len + 8u, "%s.tmp", server->compositor_config_path);
 
-    FILE *fp = fopen(tmp_path, "wb");
-    if (fp == NULL) {
-        free(tmp_path);
-        return;
-    }
     uint32_t pct = clamp_scale_percent_u32(server->current_scale_percent);
     uint32_t eff = (server->minimize_effect == AGILDO_SHELL_V1_MINIMIZE_EFFECT_SQUASH) ? 1u : 0u;
     uint32_t csize = server->cursor_size > 0 ? server->cursor_size : 24u;
@@ -2640,53 +2546,95 @@ static void write_compositor_config(struct AgildoServer *server) {
     int32_t rrate = server->repeat_rate > 0 ? server->repeat_rate : 25;
     int32_t rdelay = server->repeat_delay > 0 ? server->repeat_delay : 600;
     uint32_t xw_def = clamp_xwayland_scale_percent_u32(server->xwayland_default_scale_percent);
-    fprintf(
-        fp,
-        "{\n  \"scale_percent\": %u,\n  \"minimize_effect\": %u,\n  \"cursor_size\": %u,\n  \"pointer_speed_percent\": %d,\n  \"pointer_accel_profile\": %u,\n  \"natural_scroll\": %u,\n  \"tap_to_click\": %u,\n  \"repeat_rate\": %d,\n  \"repeat_delay\": %d,\n  \"xwayland_default_scale\": %u",
-        pct,
-        eff,
-        csize,
-        (int)pspeed,
-        paccel,
-        server->natural_scroll ? 1u : 0u,
-        server->tap_to_click ? 1u : 0u,
-        (int)rrate,
-        (int)rdelay,
-        xw_def
+
+    json_object_object_add(root, "scale_percent", json_object_new_int64((int64_t)pct));
+    json_object_object_add(root, "minimize_effect", json_object_new_int64((int64_t)eff));
+    json_object_object_add(root, "cursor_size", json_object_new_int64((int64_t)csize));
+    json_object_object_add(
+        root, "pointer_speed_percent", json_object_new_int64((int64_t)pspeed)
     );
-    fputs(",\n  \"cursor_theme\": ", fp);
-    write_json_escaped(fp, server->cursor_theme ? server->cursor_theme : "");
-    fputs(",\n  \"keyboard_layout\": ", fp);
-    write_json_escaped(fp, server->xkb_layout ? server->xkb_layout : "br");
-    fputs(",\n  \"keyboard_variant\": ", fp);
-    write_json_escaped(fp, server->xkb_variant ? server->xkb_variant : "");
+    json_object_object_add(
+        root, "pointer_accel_profile", json_object_new_int64((int64_t)paccel)
+    );
+    json_object_object_add(
+        root, "natural_scroll", json_object_new_int64(server->natural_scroll ? 1 : 0)
+    );
+    json_object_object_add(
+        root, "tap_to_click", json_object_new_int64(server->tap_to_click ? 1 : 0)
+    );
+    json_object_object_add(root, "repeat_rate", json_object_new_int64((int64_t)rrate));
+    json_object_object_add(root, "repeat_delay", json_object_new_int64((int64_t)rdelay));
+    json_object_object_add(
+        root, "xwayland_default_scale", json_object_new_int64((int64_t)xw_def)
+    );
+    json_object_object_add(
+        root, "cursor_theme", json_object_new_string(server->cursor_theme ? server->cursor_theme : "")
+    );
+    json_object_object_add(
+        root, "keyboard_layout", json_object_new_string(server->xkb_layout ? server->xkb_layout : "br")
+    );
+    json_object_object_add(
+        root, "keyboard_variant", json_object_new_string(server->xkb_variant ? server->xkb_variant : "")
+    );
     if (server->saved_wallpaper_path != NULL && server->saved_wallpaper_path[0] != '\0') {
-        fputs(",\n  \"wallpaper_path\": ", fp);
-        write_json_escaped(fp, server->saved_wallpaper_path);
-    }
-    fputs(",\n  \"xwayland_scale_rules\": [", fp);
-    for (size_t i = 0; i < server->xwayland_scale_rules_count; ++i) {
-        const struct AgildoXwaylandScaleRule *r = &server->xwayland_scale_rules[i];
-        if (r->pattern == NULL || r->pattern[0] == '\0') {
-            continue;
-        }
-        if (i > 0) {
-            fputs(",", fp);
-        }
-        fputs("\n    { \"pattern\": ", fp);
-        write_json_escaped(fp, r->pattern);
-        fprintf(
-            fp,
-            ", \"match\": \"%s\", \"scale_percent\": %u }",
-            xw_match_type_to_str(r->match_type),
-            clamp_xwayland_scale_percent_u32(r->scale_percent)
+        json_object_object_add(
+            root, "wallpaper_path", json_object_new_string(server->saved_wallpaper_path)
         );
     }
-    if (server->xwayland_scale_rules_count > 0) {
-        fputs("\n  ", fp);
+
+    struct json_object *rules_arr = json_object_new_array();
+    if (rules_arr != NULL) {
+        for (size_t i = 0; i < server->xwayland_scale_rules_count; ++i) {
+            const struct AgildoXwaylandScaleRule *r = &server->xwayland_scale_rules[i];
+            if (r->pattern == NULL || r->pattern[0] == '\0') {
+                continue;
+            }
+            struct json_object *entry = json_object_new_object();
+            if (entry == NULL) {
+                continue;
+            }
+            json_object_object_add(entry, "pattern", json_object_new_string(r->pattern));
+            json_object_object_add(
+                entry, "match", json_object_new_string(xw_match_type_to_str(r->match_type))
+            );
+            json_object_object_add(
+                entry,
+                "scale_percent",
+                json_object_new_int64((int64_t)clamp_xwayland_scale_percent_u32(r->scale_percent))
+            );
+            json_object_array_add(rules_arr, entry);
+        }
+        json_object_object_add(root, "xwayland_scale_rules", rules_arr);
     }
-    fputs("]\n}\n", fp);
-    bool write_ok = fflush(fp) == 0 && fsync(fileno(fp)) == 0;
+
+    const char *serialized = json_object_to_json_string_ext(
+        root,
+        JSON_C_TO_STRING_PRETTY | JSON_C_TO_STRING_SPACED | JSON_C_TO_STRING_NOSLASHESCAPE
+    );
+    if (serialized == NULL) {
+        json_object_put(root);
+        return;
+    }
+
+    size_t path_len = strlen(server->compositor_config_path);
+    char *tmp_path = malloc(path_len + 8u);
+    if (tmp_path == NULL) {
+        json_object_put(root);
+        return;
+    }
+    snprintf(tmp_path, path_len + 8u, "%s.tmp", server->compositor_config_path);
+
+    FILE *fp = fopen(tmp_path, "wb");
+    if (fp == NULL) {
+        free(tmp_path);
+        json_object_put(root);
+        return;
+    }
+    size_t slen = strlen(serialized);
+    bool write_ok = (fwrite(serialized, 1, slen, fp) == slen) &&
+        (fputc('\n', fp) == '\n') &&
+        (fflush(fp) == 0) &&
+        (fsync(fileno(fp)) == 0);
     if (fclose(fp) != 0) {
         write_ok = false;
     }
@@ -2694,6 +2642,7 @@ static void write_compositor_config(struct AgildoServer *server) {
         unlink(tmp_path);
     }
     free(tmp_path);
+    json_object_put(root);
 }
 
 static bool apply_xwayland_default_scale(
@@ -2710,6 +2659,7 @@ static bool apply_xwayland_default_scale(
     if (persist) {
         write_compositor_config(server);
     }
+    broadcast_settings_xwayland_default_scale(server);
     wlr_log(
         WLR_INFO,
         "[agildo:xw_scale] default_scale=%u",
@@ -2732,6 +2682,7 @@ static bool upsert_xwayland_scale_rule(
     if (persist) {
         write_compositor_config(server);
     }
+    broadcast_settings_xwayland_rules(server);
     wlr_log(
         WLR_INFO,
         "[agildo:xw_scale] rule upsert match=%s pattern='%s' scale=%u",
@@ -2772,12 +2723,27 @@ static bool remove_xwayland_scale_rule(
     if (persist) {
         write_compositor_config(server);
     }
+    broadcast_settings_xwayland_rules(server);
     wlr_log(
         WLR_INFO,
         "[agildo:xw_scale] rule remove match=%s pattern='%s'",
         xw_match_type_to_str(match_type),
         pattern
     );
+    return true;
+}
+
+static bool clear_xwayland_scale_rules(struct AgildoServer *server, bool persist) {
+    if (server == NULL || server->destroying) {
+        return false;
+    }
+    free_xwayland_scale_rules(server);
+    reapply_all_xwayland_scales(server);
+    if (persist) {
+        write_compositor_config(server);
+    }
+    broadcast_settings_xwayland_rules(server);
+    wlr_log(WLR_INFO, "[agildo:xw_scale] rules cleared");
     return true;
 }
 
@@ -12849,6 +12815,7 @@ static void apply_output_scale_percent(
     mark_backdrop_dirty(server);
     sync_topbar_reveal_state(server);
     broadcast_compositor_settings(server);
+    broadcast_settings_output_scale(server);
     schedule_output_frames(server);
 
     wlr_log(
@@ -12859,6 +12826,31 @@ static void apply_output_scale_percent(
     );
 }
 
+static void apply_minimize_effect(
+    struct AgildoServer *server,
+    uint32_t effect_mode,
+    bool persist
+) {
+    if (server == NULL || server->destroying) {
+        return;
+    }
+    uint32_t clamped_effect =
+        (effect_mode == AGILDO_SHELL_V1_MINIMIZE_EFFECT_SQUASH) ? 1u : 0u;
+    server->minimize_effect = clamped_effect;
+    if (persist) {
+        write_compositor_config(server);
+    }
+    broadcast_compositor_settings(server);
+    broadcast_settings_minimize_effect(server);
+    wlr_log(
+        WLR_INFO,
+        "[agildo:settings] minimize_effect=%u (%s)",
+        clamped_effect,
+        clamped_effect == 1u ? "squash" : "magic_lamp"
+    );
+}
+
+/* deprecated: migrated to agildo_settings_v1; removed in Fase 2.4 */
 static void agildo_shell_set_output_scale(
     struct wl_client *client,
     struct wl_resource *resource,
@@ -12873,6 +12865,7 @@ static void agildo_shell_set_output_scale(
     apply_output_scale_percent(shell_client->server, scale_percent, true);
 }
 
+/* deprecated: migrated to agildo_settings_v1; removed in Fase 2.4 */
 static void agildo_shell_set_minimize_effect(
     struct wl_client *client,
     struct wl_resource *resource,
@@ -12884,18 +12877,7 @@ static void agildo_shell_set_minimize_effect(
         shell_client->server->destroying) {
         return;
     }
-    struct AgildoServer *server = shell_client->server;
-    uint32_t clamped_effect =
-        (effect_mode == AGILDO_SHELL_V1_MINIMIZE_EFFECT_SQUASH) ? 1u : 0u;
-    server->minimize_effect = clamped_effect;
-    write_compositor_config(server);
-    broadcast_compositor_settings(server);
-    wlr_log(
-        WLR_INFO,
-        "[agildo:settings] minimize_effect=%u (%s)",
-        clamped_effect,
-        clamped_effect == 1u ? "squash" : "magic_lamp"
-    );
+    apply_minimize_effect(shell_client->server, effect_mode, true);
 }
 
 static void send_wallpaper_changed_to_resource(
@@ -12922,6 +12904,7 @@ static void broadcast_wallpaper_changed(struct AgildoServer *server) {
     wl_list_for_each(client, &server->agildo_shell_resources, link) {
         send_wallpaper_changed_to_resource(server, client->resource);
     }
+    broadcast_settings_wallpaper(server);
 }
 
 static bool apply_wallpaper_path(
@@ -12994,6 +12977,7 @@ static bool apply_wallpaper_path(
     return true;
 }
 
+/* deprecated: migrated to agildo_settings_v1; removed in Fase 2.4 */
 static void agildo_shell_set_wallpaper(
     struct wl_client *client,
     struct wl_resource *resource,
@@ -13036,6 +13020,7 @@ static void broadcast_cursor_config(struct AgildoServer *server) {
     wl_list_for_each(client, &server->agildo_shell_resources, link) {
         send_cursor_config_to_resource(server, client->resource);
     }
+    broadcast_settings_cursor_config(server);
 }
 
 static void export_cursor_env(struct AgildoServer *server) {
@@ -13137,6 +13122,7 @@ static void broadcast_pointer_config(struct AgildoServer *server) {
     wl_list_for_each(client, &server->agildo_shell_resources, link) {
         send_pointer_config_to_resource(server, client->resource);
     }
+    broadcast_settings_pointer_config(server);
 }
 
 static void apply_pointer_config(
@@ -13202,6 +13188,7 @@ static void broadcast_keyboard_config(struct AgildoServer *server) {
     wl_list_for_each(client, &server->agildo_shell_resources, link) {
         send_keyboard_config_to_resource(server, client->resource);
     }
+    broadcast_settings_keyboard_config(server);
 }
 
 static bool apply_keyboard_config(
@@ -13285,6 +13272,7 @@ static bool apply_keyboard_config(
     return true;
 }
 
+/* deprecated: migrated to agildo_settings_v1; removed in Fase 2.4 */
 static void agildo_shell_set_cursor_config(
     struct wl_client *client,
     struct wl_resource *resource,
@@ -13300,6 +13288,7 @@ static void agildo_shell_set_cursor_config(
     apply_cursor_config(shell_client->server, theme, size, true);
 }
 
+/* deprecated: migrated to agildo_settings_v1; removed in Fase 2.4 */
 static void agildo_shell_set_pointer_config(
     struct wl_client *client,
     struct wl_resource *resource,
@@ -13324,6 +13313,7 @@ static void agildo_shell_set_pointer_config(
     );
 }
 
+/* deprecated: migrated to agildo_settings_v1; removed in Fase 2.4 */
 static void agildo_shell_set_keyboard_config(
     struct wl_client *client,
     struct wl_resource *resource,
@@ -13445,6 +13435,645 @@ static void agildo_shell_bind(
         server->last_topbar_revealed = compute_topbar_revealed_over_maximized(server);
     }
     send_topbar_reveal_to_resource(server, resource);
+}
+
+static bool client_is_allowed_agildo_settings(
+    const struct AgildoServer *server,
+    const struct wl_client *client,
+    bool warn_on_deny
+) {
+    (void)server;
+    if (client == NULL) {
+        return false;
+    }
+    pid_t pid = 0;
+    uid_t uid = (uid_t)-1;
+    gid_t gid = (gid_t)-1;
+    wl_client_get_credentials(client, &pid, &uid, &gid);
+    if (pid <= 0 || uid != getuid()) {
+        if (warn_on_deny) {
+            wlr_log(
+                WLR_INFO,
+                "[agildo:settings_acl] denied pid=%d uid=%u (expected uid=%u)",
+                (int)pid,
+                (unsigned)uid,
+                (unsigned)getuid()
+            );
+        }
+        return false;
+    }
+
+    char proc_link[64];
+    char exe_path[4096];
+    snprintf(proc_link, sizeof(proc_link), "/proc/%d/exe", (int)pid);
+    ssize_t exe_len = readlink(proc_link, exe_path, sizeof(exe_path) - 1u);
+    if (exe_len <= 0) {
+        if (warn_on_deny) {
+            wlr_log(WLR_INFO, "[agildo:settings_acl] denied pid=%d (readlink failed)", (int)pid);
+        }
+        return false;
+    }
+    exe_path[exe_len] = '\0';
+
+    const char *deleted_suffix = " (deleted)";
+    size_t del_len = strlen(deleted_suffix);
+    if ((size_t)exe_len > del_len &&
+        strcmp(exe_path + (size_t)exe_len - del_len, deleted_suffix) == 0) {
+        if (warn_on_deny) {
+            wlr_log(WLR_INFO, "[agildo:settings_acl] denied deleted binary '%s'", exe_path);
+        }
+        return false;
+    }
+
+    bool allowed = (strcmp(exe_path, "/usr/bin/agildo-settings") == 0) ||
+        (strcmp(exe_path, "/usr/local/bin/agildo-settings") == 0);
+
+    const char *home = getenv("HOME");
+    if (!allowed && home != NULL && home[0] != '\0') {
+        char home_bin[4096];
+        int n = snprintf(home_bin, sizeof(home_bin), "%s/.local/bin/agildo-settings", home);
+        if (n > 0 && (size_t)n < sizeof(home_bin) && strcmp(exe_path, home_bin) == 0) {
+            allowed = true;
+        }
+    }
+
+    char self_exe[4096];
+    ssize_t self_len = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1u);
+    if (!allowed && self_len > 0) {
+        self_exe[self_len] = '\0';
+        char *slash = strrchr(self_exe, '/');
+        if (slash != NULL) {
+            *slash = '\0';
+            char cand[4096];
+            int n1 = snprintf(cand, sizeof(cand), "%s/agildo-settings", self_exe);
+            if (n1 > 0 && (size_t)n1 < sizeof(cand) && strcmp(exe_path, cand) == 0) {
+                allowed = true;
+            }
+            if (!allowed) {
+                int n2 = snprintf(cand, sizeof(cand), "%s/settings/agildo-settings", self_exe);
+                if (n2 > 0 && (size_t)n2 < sizeof(cand) && strcmp(exe_path, cand) == 0) {
+                    allowed = true;
+                }
+            }
+            const char *allow_test = getenv("AGILDO_ALLOW_SETTINGS_TEST");
+            if (!allowed && allow_test != NULL && strcmp(allow_test, "1") == 0) {
+                int n3 = snprintf(
+                    cand, sizeof(cand), "%s/agildo-settings-protocol-test", self_exe
+                );
+                if (n3 > 0 && (size_t)n3 < sizeof(cand) && strcmp(exe_path, cand) == 0) {
+                    allowed = true;
+                }
+            }
+        }
+    }
+
+    if (!allowed) {
+        wlr_log(
+            warn_on_deny ? WLR_INFO : WLR_DEBUG,
+            "[agildo:settings_acl] denied pid=%d exe='%s'",
+            (int)pid,
+            exe_path
+        );
+    }
+    return allowed;
+}
+
+static bool agildo_global_filter(
+    const struct wl_client *client,
+    const struct wl_global *global,
+    void *data
+) {
+    struct AgildoServer *server = data;
+    if (server == NULL || global == NULL) {
+        return true;
+    }
+    if (global == server->agildo_settings_global) {
+        return client_is_allowed_agildo_settings(server, client, false);
+    }
+    return true;
+}
+
+static void send_settings_state_to_resource(
+    struct AgildoServer *server,
+    struct wl_resource *resource
+) {
+    if (server == NULL || resource == NULL) {
+        return;
+    }
+    uint32_t pct = clamp_scale_percent_u32(server->current_scale_percent);
+    uint32_t eff = (server->minimize_effect == AGILDO_SHELL_V1_MINIMIZE_EFFECT_SQUASH)
+        ? AGILDO_SETTINGS_V1_MINIMIZE_EFFECT_SQUASH
+        : AGILDO_SETTINGS_V1_MINIMIZE_EFFECT_MAGIC_LAMP;
+    uint32_t csize = clamp_cursor_size_u32(server->cursor_size);
+    int32_t pspeed = server->pointer_speed_percent;
+    if (pspeed < -100) pspeed = -100;
+    if (pspeed > 100) pspeed = 100;
+    uint32_t paccel = (server->pointer_accel_profile == 1u)
+        ? AGILDO_SETTINGS_V1_ACCEL_PROFILE_FLAT
+        : AGILDO_SETTINGS_V1_ACCEL_PROFILE_ADAPTIVE;
+    int32_t rrate = server->repeat_rate > 0 ? server->repeat_rate : 25;
+    int32_t rdelay = server->repeat_delay > 0 ? server->repeat_delay : 600;
+    uint32_t xw_def = clamp_xwayland_scale_percent_u32(server->xwayland_default_scale_percent);
+
+    agildo_settings_v1_send_state(
+        resource,
+        pct,
+        eff,
+        server->wallpaper_path ? server->wallpaper_path : "",
+        server->cursor_theme ? server->cursor_theme : "",
+        csize,
+        pspeed,
+        paccel,
+        server->natural_scroll ? 1u : 0u,
+        server->tap_to_click ? 1u : 0u,
+        server->xkb_layout ? server->xkb_layout : "br",
+        server->xkb_variant ? server->xkb_variant : "",
+        (uint32_t)rrate,
+        (uint32_t)rdelay,
+        xw_def
+    );
+}
+
+static void send_settings_xwayland_rules_to_resource(
+    struct AgildoServer *server,
+    struct wl_resource *resource
+) {
+    if (server == NULL || resource == NULL) {
+        return;
+    }
+    agildo_settings_v1_send_xwayland_scale_rules_reset(resource);
+    for (size_t i = 0; i < server->xwayland_scale_rules_count; ++i) {
+        const struct AgildoXwaylandScaleRule *r = &server->xwayland_scale_rules[i];
+        if (r->pattern == NULL || r->pattern[0] == '\0') {
+            continue;
+        }
+        agildo_settings_v1_send_xwayland_scale_rule(
+            resource,
+            (uint32_t)r->match_type,
+            r->pattern,
+            clamp_xwayland_scale_percent_u32(r->scale_percent)
+        );
+    }
+    agildo_settings_v1_send_xwayland_scale_rules_done(resource);
+}
+
+static void broadcast_settings_output_scale(struct AgildoServer *server) {
+    if (server == NULL || server->destroying) {
+        return;
+    }
+    uint32_t pct = clamp_scale_percent_u32(server->current_scale_percent);
+    struct AgildoSettingsClient *c = NULL;
+    wl_list_for_each(c, &server->agildo_settings_resources, link) {
+        agildo_settings_v1_send_output_scale_changed(c->resource, pct);
+    }
+}
+
+static void broadcast_settings_minimize_effect(struct AgildoServer *server) {
+    if (server == NULL || server->destroying) {
+        return;
+    }
+    uint32_t eff = (server->minimize_effect == AGILDO_SHELL_V1_MINIMIZE_EFFECT_SQUASH)
+        ? AGILDO_SETTINGS_V1_MINIMIZE_EFFECT_SQUASH
+        : AGILDO_SETTINGS_V1_MINIMIZE_EFFECT_MAGIC_LAMP;
+    struct AgildoSettingsClient *c = NULL;
+    wl_list_for_each(c, &server->agildo_settings_resources, link) {
+        agildo_settings_v1_send_minimize_effect_changed(c->resource, eff);
+    }
+}
+
+static void broadcast_settings_wallpaper(struct AgildoServer *server) {
+    if (server == NULL || server->destroying) {
+        return;
+    }
+    const char *path = server->wallpaper_path ? server->wallpaper_path : "";
+    struct AgildoSettingsClient *c = NULL;
+    wl_list_for_each(c, &server->agildo_settings_resources, link) {
+        agildo_settings_v1_send_wallpaper_changed(c->resource, path);
+    }
+}
+
+static void broadcast_settings_cursor_config(struct AgildoServer *server) {
+    if (server == NULL || server->destroying) {
+        return;
+    }
+    const char *theme = server->cursor_theme ? server->cursor_theme : "";
+    uint32_t size = clamp_cursor_size_u32(server->cursor_size);
+    struct AgildoSettingsClient *c = NULL;
+    wl_list_for_each(c, &server->agildo_settings_resources, link) {
+        agildo_settings_v1_send_cursor_config_changed(c->resource, theme, size);
+    }
+}
+
+static void broadcast_settings_pointer_config(struct AgildoServer *server) {
+    if (server == NULL || server->destroying) {
+        return;
+    }
+    uint32_t paccel = (server->pointer_accel_profile == 1u)
+        ? AGILDO_SETTINGS_V1_ACCEL_PROFILE_FLAT
+        : AGILDO_SETTINGS_V1_ACCEL_PROFILE_ADAPTIVE;
+    struct AgildoSettingsClient *c = NULL;
+    wl_list_for_each(c, &server->agildo_settings_resources, link) {
+        agildo_settings_v1_send_pointer_config_changed(
+            c->resource,
+            server->pointer_speed_percent,
+            paccel,
+            server->natural_scroll ? 1u : 0u,
+            server->tap_to_click ? 1u : 0u
+        );
+    }
+}
+
+static void broadcast_settings_keyboard_config(struct AgildoServer *server) {
+    if (server == NULL || server->destroying) {
+        return;
+    }
+    int32_t rrate = server->repeat_rate > 0 ? server->repeat_rate : 25;
+    int32_t rdelay = server->repeat_delay > 0 ? server->repeat_delay : 600;
+    const char *layout = server->xkb_layout ? server->xkb_layout : "br";
+    const char *variant = server->xkb_variant ? server->xkb_variant : "";
+    struct AgildoSettingsClient *c = NULL;
+    wl_list_for_each(c, &server->agildo_settings_resources, link) {
+        agildo_settings_v1_send_keyboard_config_changed(
+            c->resource, layout, variant, (uint32_t)rrate, (uint32_t)rdelay
+        );
+    }
+}
+
+static void broadcast_settings_xwayland_default_scale(struct AgildoServer *server) {
+    if (server == NULL || server->destroying) {
+        return;
+    }
+    uint32_t xw_def = clamp_xwayland_scale_percent_u32(server->xwayland_default_scale_percent);
+    struct AgildoSettingsClient *c = NULL;
+    wl_list_for_each(c, &server->agildo_settings_resources, link) {
+        agildo_settings_v1_send_xwayland_default_scale_changed(c->resource, xw_def);
+    }
+}
+
+static void broadcast_settings_xwayland_rules(struct AgildoServer *server) {
+    if (server == NULL || server->destroying) {
+        return;
+    }
+    struct AgildoSettingsClient *c = NULL;
+    wl_list_for_each(c, &server->agildo_settings_resources, link) {
+        send_settings_xwayland_rules_to_resource(server, c->resource);
+    }
+}
+
+static void agildo_settings_handle_destroy(
+    struct wl_client *client,
+    struct wl_resource *resource
+) {
+    (void)client;
+    wl_resource_destroy(resource);
+}
+
+static void agildo_settings_set_output_scale(
+    struct wl_client *client,
+    struct wl_resource *resource,
+    uint32_t scale_percent
+) {
+    (void)client;
+    struct AgildoSettingsClient *sc = wl_resource_get_user_data(resource);
+    if (sc == NULL || sc->server == NULL || sc->server->destroying) {
+        return;
+    }
+    uint32_t clamped = clamp_scale_percent_u32(scale_percent);
+    if (clamped != scale_percent) {
+        wlr_log(
+            WLR_INFO,
+            "[agildo:settings] scale_percent=%u out of range [100..300], clamped to %u",
+            scale_percent,
+            clamped
+        );
+    }
+    apply_output_scale_percent(sc->server, clamped, true);
+}
+
+static void agildo_settings_set_minimize_effect(
+    struct wl_client *client,
+    struct wl_resource *resource,
+    uint32_t effect_mode
+) {
+    (void)client;
+    struct AgildoSettingsClient *sc = wl_resource_get_user_data(resource);
+    if (sc == NULL || sc->server == NULL || sc->server->destroying) {
+        return;
+    }
+    if (effect_mode > AGILDO_SETTINGS_V1_MINIMIZE_EFFECT_SQUASH) {
+        wlr_log(
+            WLR_INFO,
+            "[agildo:settings] minimize_effect=%u out of range, clamped to 0",
+            effect_mode
+        );
+        effect_mode = AGILDO_SETTINGS_V1_MINIMIZE_EFFECT_MAGIC_LAMP;
+    }
+    apply_minimize_effect(sc->server, effect_mode, true);
+}
+
+static void agildo_settings_set_wallpaper(
+    struct wl_client *client,
+    struct wl_resource *resource,
+    const char *path
+) {
+    (void)client;
+    struct AgildoSettingsClient *sc = wl_resource_get_user_data(resource);
+    if (sc == NULL || sc->server == NULL || sc->server->destroying) {
+        return;
+    }
+    if (!apply_wallpaper_path(sc->server, path, true)) {
+        wlr_log(
+            WLR_INFO,
+            "[agildo:settings] wallpaper rejeitado ('%s'); reenviando atual",
+            path ? path : ""
+        );
+        agildo_settings_v1_send_wallpaper_changed(
+            resource, sc->server->wallpaper_path ? sc->server->wallpaper_path : ""
+        );
+    }
+}
+
+static void agildo_settings_set_cursor_config(
+    struct wl_client *client,
+    struct wl_resource *resource,
+    const char *theme,
+    uint32_t size
+) {
+    (void)client;
+    struct AgildoSettingsClient *sc = wl_resource_get_user_data(resource);
+    if (sc == NULL || sc->server == NULL || sc->server->destroying) {
+        return;
+    }
+    uint32_t clamped = clamp_cursor_size_u32(size);
+    if (clamped != size) {
+        wlr_log(
+            WLR_INFO,
+            "[agildo:settings] cursor_size=%u out of range [16..64], clamped to %u",
+            size,
+            clamped
+        );
+    }
+    apply_cursor_config(sc->server, theme, clamped, true);
+}
+
+static void agildo_settings_set_pointer_config(
+    struct wl_client *client,
+    struct wl_resource *resource,
+    int32_t speed_percent,
+    uint32_t accel_profile,
+    uint32_t natural_scroll,
+    uint32_t tap_to_click
+) {
+    (void)client;
+    struct AgildoSettingsClient *sc = wl_resource_get_user_data(resource);
+    if (sc == NULL || sc->server == NULL || sc->server->destroying) {
+        return;
+    }
+    int32_t clamped_speed = speed_percent;
+    if (clamped_speed < -100) clamped_speed = -100;
+    if (clamped_speed > 100) clamped_speed = 100;
+    if (clamped_speed != speed_percent) {
+        wlr_log(
+            WLR_INFO,
+            "[agildo:settings] pointer_speed_percent=%d clamped to %d",
+            (int)speed_percent,
+            (int)clamped_speed
+        );
+    }
+    uint32_t clamped_accel = (accel_profile == AGILDO_SETTINGS_V1_ACCEL_PROFILE_FLAT)
+        ? AGILDO_SETTINGS_V1_ACCEL_PROFILE_FLAT
+        : AGILDO_SETTINGS_V1_ACCEL_PROFILE_ADAPTIVE;
+    if (accel_profile > AGILDO_SETTINGS_V1_ACCEL_PROFILE_FLAT) {
+        wlr_log(
+            WLR_INFO,
+            "[agildo:settings] accel_profile=%u clamped to adaptive",
+            accel_profile
+        );
+    }
+    apply_pointer_config(
+        sc->server,
+        clamped_speed,
+        clamped_accel,
+        natural_scroll != 0u,
+        tap_to_click != 0u,
+        true
+    );
+}
+
+static void agildo_settings_set_keyboard_config(
+    struct wl_client *client,
+    struct wl_resource *resource,
+    const char *layout,
+    const char *variant,
+    uint32_t repeat_rate,
+    uint32_t repeat_delay
+) {
+    (void)client;
+    struct AgildoSettingsClient *sc = wl_resource_get_user_data(resource);
+    if (sc == NULL || sc->server == NULL || sc->server->destroying) {
+        return;
+    }
+    uint32_t rr = repeat_rate;
+    uint32_t rd = repeat_delay;
+    if (rr < 10u) rr = 10u;
+    if (rr > 100u) rr = 100u;
+    if (rd < 150u) rd = 150u;
+    if (rd > 1500u) rd = 1500u;
+    if (rr != repeat_rate || rd != repeat_delay) {
+        wlr_log(
+            WLR_INFO,
+            "[agildo:settings] keyboard repeat=(%u,%u) clamped to (%u,%u)",
+            repeat_rate,
+            repeat_delay,
+            rr,
+            rd
+        );
+    }
+    if (!apply_keyboard_config(sc->server, layout, variant, rr, rd, true)) {
+        agildo_settings_v1_send_keyboard_config_changed(
+            resource,
+            sc->server->xkb_layout ? sc->server->xkb_layout : "br",
+            sc->server->xkb_variant ? sc->server->xkb_variant : "",
+            (uint32_t)(sc->server->repeat_rate > 0 ? sc->server->repeat_rate : 25),
+            (uint32_t)(sc->server->repeat_delay > 0 ? sc->server->repeat_delay : 600)
+        );
+    }
+}
+
+static void agildo_settings_set_xwayland_default_scale(
+    struct wl_client *client,
+    struct wl_resource *resource,
+    uint32_t scale_percent
+) {
+    (void)client;
+    struct AgildoSettingsClient *sc = wl_resource_get_user_data(resource);
+    if (sc == NULL || sc->server == NULL || sc->server->destroying) {
+        return;
+    }
+    uint32_t clamped = clamp_xwayland_scale_percent_u32(scale_percent);
+    if (clamped != scale_percent) {
+        wlr_log(
+            WLR_INFO,
+            "[agildo:settings] xwayland_default_scale=%u clamped to %u",
+            scale_percent,
+            clamped
+        );
+    }
+    apply_xwayland_default_scale(sc->server, clamped, true);
+}
+
+static void agildo_settings_set_xwayland_scale_rule(
+    struct wl_client *client,
+    struct wl_resource *resource,
+    uint32_t match_type,
+    const char *pattern,
+    uint32_t scale_percent
+) {
+    (void)client;
+    struct AgildoSettingsClient *sc = wl_resource_get_user_data(resource);
+    if (sc == NULL || sc->server == NULL || sc->server->destroying) {
+        return;
+    }
+    if (match_type > AGILDO_SETTINGS_V1_XWAYLAND_MATCH_TYPE_TITLE) {
+        wl_resource_post_error(
+            resource,
+            AGILDO_SETTINGS_V1_ERROR_INVALID_VALUE,
+            "Invalid XWayland match_type: %u",
+            match_type
+        );
+        return;
+    }
+    if (pattern == NULL || pattern[0] == '\0' || strlen(pattern) >= 256) {
+        wl_resource_post_error(
+            resource,
+            AGILDO_SETTINGS_V1_ERROR_INVALID_PATTERN,
+            "XWayland rule pattern must be non-empty and < 256 bytes"
+        );
+        return;
+    }
+    uint32_t clamped = clamp_xwayland_scale_percent_u32(scale_percent);
+    if (clamped != scale_percent) {
+        wlr_log(
+            WLR_INFO,
+            "[agildo:settings] rule scale_percent=%u clamped to %u",
+            scale_percent,
+            clamped
+        );
+    }
+    upsert_xwayland_scale_rule(
+        sc->server, pattern, (enum AgildoXwaylandMatchType)match_type, clamped, true
+    );
+}
+
+static void agildo_settings_remove_xwayland_scale_rule(
+    struct wl_client *client,
+    struct wl_resource *resource,
+    uint32_t match_type,
+    const char *pattern
+) {
+    (void)client;
+    struct AgildoSettingsClient *sc = wl_resource_get_user_data(resource);
+    if (sc == NULL || sc->server == NULL || sc->server->destroying) {
+        return;
+    }
+    if (match_type > AGILDO_SETTINGS_V1_XWAYLAND_MATCH_TYPE_TITLE) {
+        wl_resource_post_error(
+            resource,
+            AGILDO_SETTINGS_V1_ERROR_INVALID_VALUE,
+            "Invalid XWayland match_type: %u",
+            match_type
+        );
+        return;
+    }
+    if (pattern == NULL || pattern[0] == '\0' || strlen(pattern) >= 256) {
+        wl_resource_post_error(
+            resource,
+            AGILDO_SETTINGS_V1_ERROR_INVALID_PATTERN,
+            "XWayland rule pattern must be non-empty and < 256 bytes"
+        );
+        return;
+    }
+    remove_xwayland_scale_rule(
+        sc->server, pattern, (enum AgildoXwaylandMatchType)match_type, true
+    );
+}
+
+static void agildo_settings_clear_xwayland_scale_rules(
+    struct wl_client *client,
+    struct wl_resource *resource
+) {
+    (void)client;
+    struct AgildoSettingsClient *sc = wl_resource_get_user_data(resource);
+    if (sc == NULL || sc->server == NULL || sc->server->destroying) {
+        return;
+    }
+    clear_xwayland_scale_rules(sc->server, true);
+}
+
+static const struct agildo_settings_v1_interface agildo_settings_impl = {
+    .destroy = agildo_settings_handle_destroy,
+    .set_output_scale = agildo_settings_set_output_scale,
+    .set_minimize_effect = agildo_settings_set_minimize_effect,
+    .set_wallpaper = agildo_settings_set_wallpaper,
+    .set_cursor_config = agildo_settings_set_cursor_config,
+    .set_pointer_config = agildo_settings_set_pointer_config,
+    .set_keyboard_config = agildo_settings_set_keyboard_config,
+    .set_xwayland_default_scale = agildo_settings_set_xwayland_default_scale,
+    .set_xwayland_scale_rule = agildo_settings_set_xwayland_scale_rule,
+    .remove_xwayland_scale_rule = agildo_settings_remove_xwayland_scale_rule,
+    .clear_xwayland_scale_rules = agildo_settings_clear_xwayland_scale_rules,
+};
+
+static void agildo_settings_resource_destroy(struct wl_resource *resource) {
+    struct AgildoSettingsClient *sc = wl_resource_get_user_data(resource);
+    if (sc != NULL) {
+        wl_list_remove(&sc->link);
+        free(sc);
+    }
+}
+
+static void agildo_settings_bind(
+    struct wl_client *client,
+    void *data,
+    uint32_t version,
+    uint32_t id
+) {
+    struct AgildoServer *server = data;
+    if (!client_is_allowed_agildo_settings(server, client, true)) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    struct wl_resource *resource =
+        wl_resource_create(client, &agildo_settings_v1_interface, version, id);
+    if (resource == NULL) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    struct AgildoSettingsClient *sc = calloc(1, sizeof(*sc));
+    if (sc == NULL) {
+        wl_resource_destroy(resource);
+        wl_client_post_no_memory(client);
+        return;
+    }
+    sc->server = server;
+    sc->resource = resource;
+    wl_list_insert(&server->agildo_settings_resources, &sc->link);
+    wl_resource_set_implementation(
+        resource, &agildo_settings_impl, sc, agildo_settings_resource_destroy
+    );
+
+    pid_t pid = 0;
+    wl_client_get_credentials(client, &pid, NULL, NULL);
+    wlr_log(
+        WLR_DEBUG,
+        "[agildo:settings] bind agildo_settings_v1 pid=%d version=%u",
+        (int)pid,
+        version
+    );
+
+    send_settings_state_to_resource(server, resource);
+    send_settings_xwayland_rules_to_resource(server, resource);
+    agildo_settings_v1_send_done(resource);
 }
 
 static void client_resource_created(struct wl_listener *listener, void *data) {
@@ -15698,6 +16327,7 @@ AgildoBackend *agildo_backend_create(const AgildoConfig *config) {
     wl_list_init(&server->pointers);
     wl_list_init(&server->outputs);
     wl_list_init(&server->agildo_shell_resources);
+    wl_list_init(&server->agildo_settings_resources);
     wl_list_init(&server->xdg_output_clients);
     server->backdrop_dirty_seq = 1;
     server->cursor_size = 24u;
@@ -15958,6 +16588,14 @@ AgildoBackend *agildo_backend_create(const AgildoConfig *config) {
         goto err_fail;
     }
 
+    server->agildo_settings_global = wl_global_create(
+        server->wl_display, &agildo_settings_v1_interface, 1, server, agildo_settings_bind
+    );
+    if (server->agildo_settings_global == NULL) {
+        goto err_fail;
+    }
+    wl_display_set_global_filter(server->wl_display, agildo_global_filter, server);
+
     server->cursor = wlr_cursor_create();
     if (server->cursor == NULL) {
         goto err_fail;
@@ -16217,6 +16855,10 @@ void agildo_backend_destroy(AgildoBackend *backend) {
     if (server->agildo_shell_global != NULL) {
         wl_global_destroy(server->agildo_shell_global);
         server->agildo_shell_global = NULL;
+    }
+    if (server->agildo_settings_global != NULL) {
+        wl_global_destroy(server->agildo_settings_global);
+        server->agildo_settings_global = NULL;
     }
     if (server->xdg_output_global != NULL) {
         wl_global_destroy(server->xdg_output_global);

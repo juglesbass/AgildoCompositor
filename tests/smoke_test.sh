@@ -19,8 +19,9 @@ POPUP_TEST="${ROOT_DIR}/build/agildo-popup-test"
 BLUR_TOPBAR_TEST="${ROOT_DIR}/build/agildo-blur-topbar-test"
 XWAYLAND_STEAM_TEST="${ROOT_DIR}/build/agildo-xwayland-steam-test"
 XWAYLAND_SCALE_TEST="${ROOT_DIR}/build/agildo-xwayland-scale-test"
+SETTINGS_TEST="${ROOT_DIR}/build/agildo-settings-protocol-test"
 
-if [[ ! -x "$BIN" ]] || [[ ! -x "$FOREIGN_TEST" ]] || [[ ! -x "$POPUP_TEST" ]] || [[ ! -x "$BLUR_TOPBAR_TEST" ]] || [[ ! -x "$XWAYLAND_STEAM_TEST" ]] || [[ ! -x "$XWAYLAND_SCALE_TEST" ]]; then
+if [[ ! -x "$BIN" ]] || [[ ! -x "$FOREIGN_TEST" ]] || [[ ! -x "$POPUP_TEST" ]] || [[ ! -x "$BLUR_TOPBAR_TEST" ]] || [[ ! -x "$XWAYLAND_STEAM_TEST" ]] || [[ ! -x "$XWAYLAND_SCALE_TEST" ]] || [[ ! -x "$SETTINGS_TEST" ]]; then
     echo "ERRO: Binario de teste nao encontrado em ${ROOT_DIR}/build" >&2
     exit 1
 fi
@@ -80,11 +81,11 @@ fi
 
 echo "[smoke] Iniciando compositor em modo ${MODE}..."
 if [[ "$MODE" == "headless" ]]; then
-    AGILDO_SCALE=1.0 XDG_CONFIG_HOME="${TMP_DIR}/config" XDG_STATE_HOME="${TMP_DIR}/state" WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 \
+    AGILDO_ALLOW_SETTINGS_TEST=1 AGILDO_SCALE=1.0 XDG_CONFIG_HOME="${TMP_DIR}/config" XDG_STATE_HOME="${TMP_DIR}/state" WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 \
         timeout -k 2 20s "$BIN" -d --wallpaper "$WALLPAPER_ARG" --control-fifo "$FIFO" -s "true" >"$LOG" 2>&1 &
     COMP_PID=$!
 else
-    AGILDO_SCALE=1.0 XDG_CONFIG_HOME="${TMP_DIR}/config" XDG_STATE_HOME="${TMP_DIR}/state" \
+    AGILDO_ALLOW_SETTINGS_TEST=1 AGILDO_SCALE=1.0 XDG_CONFIG_HOME="${TMP_DIR}/config" XDG_STATE_HOME="${TMP_DIR}/state" \
         timeout -k 2 20s "$BIN" -d --wallpaper "$WALLPAPER_ARG" --control-fifo "$FIFO" -s "true" >"$LOG" 2>&1 &
     COMP_PID=$!
 fi
@@ -135,7 +136,11 @@ for iface in \
         exit 1
     fi
 done
-echo "[smoke] PASS: Globais Fase 2 expostos (layer_shell, foreign_toplevel, output_manager, xdg_output)"
+if printf '%s\n' "$WINFO" | grep -q "interface: 'agildo_settings_v1'"; then
+    echo "ERRO: Global restrito agildo_settings_v1 vazou para wayland-info!" >&2
+    exit 1
+fi
+echo "[smoke] PASS: Globais Fase 2 expostos (layer_shell, foreign_toplevel, output_manager, xdg_output) + ACL ocultou agildo_settings_v1"
 
 # Fase 5B: valida inicializacao do XWayland e ativacao sob demanda com xdpyinfo
 wait_for_log '\[agildo:xwayland\] initialized DISPLAY=:' 30
@@ -389,6 +394,15 @@ fi
 echo "[smoke] PASS: Clique na area de trabalho limpou foco e window_positions.json salvo"
 step_pause
 
+# 4c. Protocolo agildo_settings_v1: ACL (rejeita cliente nao autorizado), setters/broadcasts/CRUD XWayland/clamp/protocol error
+ROGUE_SETTINGS="${TMP_DIR}/rogue-settings-client"
+cp "$SETTINGS_TEST" "$ROGUE_SETTINGS"
+chmod +x "$ROGUE_SETTINGS"
+WAYLAND_DISPLAY="$SOCKET_NAME" timeout 5s "$ROGUE_SETTINGS" --expect-denied
+WAYLAND_DISPLAY="$SOCKET_NAME" timeout 15s "$SETTINGS_TEST" --wallpaper "$WALLPAPER_ARG2"
+echo "[smoke] PASS: agildo_settings_v1 ACL, setters, broadcasts, regras XWayland e validacoes OK"
+step_pause
+
 # 5. Encerramento seguro via Alt+Shift+Q com codigo 0
 printf 'alt+shift+q\n' > "$FIFO"
 set +e
@@ -405,4 +419,40 @@ fi
 
 wait_for_log '\[agildo:shutdown\] Encerramento concluido\.' 20
 echo "[smoke] PASS: Encerramento limpo com codigo 0 (sem segfault)"
+
+# 6. Reinicio com o mesmo compositor.json para validar persistencia real de agildo_settings_v1
+FIFO2="${TMP_DIR}/control2.fifo"
+LOG2="${TMP_DIR}/compositor2.log"
+mkfifo "$FIFO2"
+if [[ "$MODE" == "headless" ]]; then
+    AGILDO_ALLOW_SETTINGS_TEST=1 XDG_CONFIG_HOME="${TMP_DIR}/config" XDG_STATE_HOME="${TMP_DIR}/state" WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 \
+        timeout -k 2 15s "$BIN" -d --control-fifo "$FIFO2" -s "true" >"$LOG2" 2>&1 &
+    COMP_PID=$!
+else
+    AGILDO_ALLOW_SETTINGS_TEST=1 XDG_CONFIG_HOME="${TMP_DIR}/config" XDG_STATE_HOME="${TMP_DIR}/state" \
+        timeout -k 2 15s "$BIN" -d --control-fifo "$FIFO2" -s "true" >"$LOG2" 2>&1 &
+    COMP_PID=$!
+fi
+LOG="$LOG2"
+wait_for_log 'WAYLAND_DISPLAY=wayland-' 50
+SOCKET2="$(sed -n 's/.*WAYLAND_DISPLAY=\([^[:space:]]*\).*/\1/p' "$LOG2" | head -n1)"
+if [[ -z "$SOCKET2" ]]; then
+    echo "ERRO: Nao foi possivel extrair WAYLAND_DISPLAY apos reinicio." >&2
+    cat "$LOG2" >&2 || true
+    exit 1
+fi
+WAYLAND_DISPLAY="$SOCKET2" timeout 10s "$SETTINGS_TEST" --verify-persisted --wallpaper "$WALLPAPER_ARG2"
+printf 'alt+shift+q\n' > "$FIFO2"
+set +e
+wait "$COMP_PID"
+EXIT_CODE2=$?
+set -e
+COMP_PID=""
+if [[ "$EXIT_CODE2" -ne 0 ]]; then
+    echo "ERRO: Compositor reiniciado encerrou com codigo $EXIT_CODE2" >&2
+    cat "$LOG2" >&2 || true
+    exit 1
+fi
+wait_for_log '\[agildo:shutdown\] Encerramento concluido\.' 20
+echo "[smoke] PASS: Persistencia apos reinicio validada em agildo_settings_v1"
 echo "[smoke] TODOS OS TESTES PASSARAM (${MODE})."

@@ -1,0 +1,200 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="agildo_settings_v1">
+  <copyright>
+    Copyright © 2026 Agildo
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice (including the next
+    paragraph) shall be included in all copies or substantial portions of the
+    Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+  </copyright>
+
+  <interface name="agildo_settings_v1" version="1">
+    <description summary="Restricted settings protocol between AgildoCompositor and agildo-settings">
+      Dedicated Wayland interface for agildo-settings to inspect and update
+      compositor configuration (output scale, wallpaper, cursor, pointer,
+      keyboard, minimize effects, and per-app XWayland scaling rules) with
+      atomic persistence in ~/.config/agildo/compositor.json.
+    </description>
+
+    <enum name="error">
+      <entry name="invalid_value" value="0" summary="Invalid enum or scalar argument"/>
+      <entry name="invalid_pattern" value="1" summary="Empty or oversized match pattern"/>
+    </enum>
+
+    <enum name="minimize_effect">
+      <entry name="magic_lamp" value="0"/>
+      <entry name="squash" value="1"/>
+    </enum>
+
+    <enum name="accel_profile">
+      <entry name="adaptive" value="0"/>
+      <entry name="flat" value="1"/>
+    </enum>
+
+    <enum name="xwayland_match_type">
+      <entry name="class" value="0"/>
+      <entry name="instance" value="1"/>
+      <entry name="title" value="2"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="Destroy the agildo_settings_v1 proxy"/>
+    </request>
+
+    <request name="set_output_scale">
+      <description summary="Set logical output scale factor in percent (100..300) and persist">
+        Sets the output scale (clamped to 100..300 representing 1.00..3.00) on active
+        outputs, updates layers, XWayland views, and blur caches live.
+      </description>
+      <arg name="scale_percent" type="uint"/>
+    </request>
+
+    <request name="set_minimize_effect">
+      <description summary="Set window minimize/restore animation effect and persist"/>
+      <arg name="effect_mode" type="uint" enum="minimize_effect"/>
+    </request>
+
+    <request name="set_wallpaper">
+      <description summary="Set compositor wallpaper path live and persist"/>
+      <arg name="path" type="string"/>
+    </request>
+
+    <request name="set_cursor_config">
+      <description summary="Set XCursor theme and size (16..64 px) live and persist"/>
+      <arg name="theme" type="string"/>
+      <arg name="size" type="uint"/>
+    </request>
+
+    <request name="set_pointer_config">
+      <description summary="Set libinput pointer/touchpad configuration live and persist">
+        Sets pointer speed (-100..100 percent), acceleration profile (0=adaptive, 1=flat),
+        natural scroll (0/1), and tap-to-click (0/1) on active libinput pointer devices.
+      </description>
+      <arg name="speed_percent" type="int"/>
+      <arg name="accel_profile" type="uint" enum="accel_profile"/>
+      <arg name="natural_scroll" type="uint"/>
+      <arg name="tap_to_click" type="uint"/>
+    </request>
+
+    <request name="set_keyboard_config">
+      <description summary="Set XKB keyboard layout, variant, and key repeat rate/delay live and persist"/>
+      <arg name="layout" type="string"/>
+      <arg name="variant" type="string"/>
+      <arg name="repeat_rate" type="uint"/>
+      <arg name="repeat_delay" type="uint"/>
+    </request>
+
+    <request name="set_xwayland_default_scale">
+      <description summary="Set default XWayland scale in percent (0=Auto or 50..300) and persist"/>
+      <arg name="scale_percent" type="uint"/>
+    </request>
+
+    <request name="set_xwayland_scale_rule">
+      <description summary="Create or update an XWayland per-application scale rule and persist">
+        Matches XWayland windows case-insensitively by match_type (class, instance, title)
+        and pattern (non-empty, &lt; 256 bytes; supports '*' wildcards). scale_percent is
+        clamped to 0 (Auto) or 50..300.
+      </description>
+      <arg name="match_type" type="uint" enum="xwayland_match_type"/>
+      <arg name="pattern" type="string"/>
+      <arg name="scale_percent" type="uint"/>
+    </request>
+
+    <request name="remove_xwayland_scale_rule">
+      <description summary="Remove an existing XWayland per-application scale rule and persist"/>
+      <arg name="match_type" type="uint" enum="xwayland_match_type"/>
+      <arg name="pattern" type="string"/>
+    </request>
+
+    <request name="clear_xwayland_scale_rules">
+      <description summary="Remove all XWayland per-application scale rules and persist"/>
+    </request>
+
+    <event name="state">
+      <description summary="Full compositor scalar state emitted immediately upon bind"/>
+      <arg name="scale_percent" type="uint"/>
+      <arg name="minimize_effect" type="uint" enum="minimize_effect"/>
+      <arg name="wallpaper_path" type="string"/>
+      <arg name="cursor_theme" type="string"/>
+      <arg name="cursor_size" type="uint"/>
+      <arg name="pointer_speed_percent" type="int"/>
+      <arg name="pointer_accel_profile" type="uint" enum="accel_profile"/>
+      <arg name="natural_scroll" type="uint"/>
+      <arg name="tap_to_click" type="uint"/>
+      <arg name="keyboard_layout" type="string"/>
+      <arg name="keyboard_variant" type="string"/>
+      <arg name="repeat_rate" type="uint"/>
+      <arg name="repeat_delay" type="uint"/>
+      <arg name="xwayland_default_scale" type="uint"/>
+    </event>
+
+    <event name="xwayland_scale_rules_reset">
+      <description summary="Begin a full snapshot of configured XWayland scale rules"/>
+    </event>
+
+    <event name="xwayland_scale_rule">
+      <description summary="One configured XWayland scale rule inside a reset..done batch"/>
+      <arg name="match_type" type="uint" enum="xwayland_match_type"/>
+      <arg name="pattern" type="string"/>
+      <arg name="scale_percent" type="uint"/>
+    </event>
+
+    <event name="xwayland_scale_rules_done">
+      <description summary="Finish emitting the XWayland scale rules batch"/>
+    </event>
+
+    <event name="done">
+      <description summary="Initial bind snapshot (state + XWayland rules) is complete"/>
+    </event>
+
+    <event name="output_scale_changed">
+      <arg name="scale_percent" type="uint"/>
+    </event>
+
+    <event name="minimize_effect_changed">
+      <arg name="effect_mode" type="uint" enum="minimize_effect"/>
+    </event>
+
+    <event name="wallpaper_changed">
+      <arg name="path" type="string"/>
+    </event>
+
+    <event name="cursor_config_changed">
+      <arg name="theme" type="string"/>
+      <arg name="size" type="uint"/>
+    </event>
+
+    <event name="pointer_config_changed">
+      <arg name="speed_percent" type="int"/>
+      <arg name="accel_profile" type="uint" enum="accel_profile"/>
+      <arg name="natural_scroll" type="uint"/>
+      <arg name="tap_to_click" type="uint"/>
+    </event>
+
+    <event name="keyboard_config_changed">
+      <arg name="layout" type="string"/>
+      <arg name="variant" type="string"/>
+      <arg name="repeat_rate" type="uint"/>
+      <arg name="repeat_delay" type="uint"/>
+    </event>
+
+    <event name="xwayland_default_scale_changed">
+      <arg name="scale_percent" type="uint"/>
+    </event>
+  </interface>
+</protocol>

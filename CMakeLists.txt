@@ -23,6 +23,7 @@ pkg_check_modules(LIBINPUT REQUIRED IMPORTED_TARGET libinput)
 pkg_check_modules(GLESV2 REQUIRED IMPORTED_TARGET glesv2)
 pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl)
 pkg_check_modules(XCB REQUIRED IMPORTED_TARGET xcb xcb-icccm)
+pkg_check_modules(JSON_C REQUIRED IMPORTED_TARGET json-c)
 
 set(LAYER_SHELL_XML "${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-layer-shell-unstable-v1.xml")
 set(LAYER_SHELL_PROTOCOL_H "${CMAKE_CURRENT_BINARY_DIR}/wlr-layer-shell-unstable-v1-protocol.h")
@@ -37,6 +38,11 @@ set(AGILDO_SHELL_XML "${CMAKE_CURRENT_SOURCE_DIR}/protocols/agildo-shell-v1.xml"
 set(AGILDO_SHELL_SERVER_H "${CMAKE_CURRENT_BINARY_DIR}/agildo-shell-v1-protocol.h")
 set(AGILDO_SHELL_CLIENT_H "${CMAKE_CURRENT_BINARY_DIR}/agildo-shell-v1-client-protocol.h")
 set(AGILDO_SHELL_PROTOCOL_C "${CMAKE_CURRENT_BINARY_DIR}/agildo-shell-v1-protocol.c")
+
+set(AGILDO_SETTINGS_XML "${CMAKE_CURRENT_SOURCE_DIR}/protocols/agildo-settings-v1.xml")
+set(AGILDO_SETTINGS_SERVER_H "${CMAKE_CURRENT_BINARY_DIR}/agildo-settings-v1-protocol.h")
+set(AGILDO_SETTINGS_CLIENT_H "${CMAKE_CURRENT_BINARY_DIR}/agildo-settings-v1-client-protocol.h")
+set(AGILDO_SETTINGS_PROTOCOL_C "${CMAKE_CURRENT_BINARY_DIR}/agildo-settings-v1-protocol.c")
 
 set(XDG_SHELL_XML "/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml")
 set(XDG_SHELL_CLIENT_H "${CMAKE_CURRENT_BINARY_DIR}/xdg-shell-client-protocol.h")
@@ -103,6 +109,27 @@ add_custom_command(
 )
 
 add_custom_command(
+    OUTPUT "${AGILDO_SETTINGS_SERVER_H}"
+    COMMAND "${WAYLAND_SCANNER}" server-header "${AGILDO_SETTINGS_XML}" "${AGILDO_SETTINGS_SERVER_H}"
+    DEPENDS "${AGILDO_SETTINGS_XML}"
+    COMMENT "Gerando agildo-settings-v1-protocol.h"
+)
+
+add_custom_command(
+    OUTPUT "${AGILDO_SETTINGS_CLIENT_H}"
+    COMMAND "${WAYLAND_SCANNER}" client-header "${AGILDO_SETTINGS_XML}" "${AGILDO_SETTINGS_CLIENT_H}"
+    DEPENDS "${AGILDO_SETTINGS_XML}"
+    COMMENT "Gerando agildo-settings-v1-client-protocol.h"
+)
+
+add_custom_command(
+    OUTPUT "${AGILDO_SETTINGS_PROTOCOL_C}"
+    COMMAND "${WAYLAND_SCANNER}" private-code "${AGILDO_SETTINGS_XML}" "${AGILDO_SETTINGS_PROTOCOL_C}"
+    DEPENDS "${AGILDO_SETTINGS_XML}"
+    COMMENT "Gerando agildo-settings-v1-protocol.c"
+)
+
+add_custom_command(
     OUTPUT "${XDG_SHELL_CLIENT_H}"
     COMMAND "${WAYLAND_SCANNER}" client-header "${XDG_SHELL_XML}" "${XDG_SHELL_CLIENT_H}"
     DEPENDS "${XDG_SHELL_XML}"
@@ -136,6 +163,8 @@ add_library(agildo_wlr_bridge STATIC
     "${LAYER_SHELL_PROTOCOL_H}"
     "${AGILDO_SHELL_SERVER_H}"
     "${AGILDO_SHELL_PROTOCOL_C}"
+    "${AGILDO_SETTINGS_SERVER_H}"
+    "${AGILDO_SETTINGS_PROTOCOL_C}"
     "${XDG_OUTPUT_PROTOCOL_H}"
     "${XDG_OUTPUT_PROTOCOL_C}"
 )
@@ -173,6 +202,7 @@ target_link_libraries(agildo_wlr_bridge
         PkgConfig::GLESV2
         PkgConfig::EGL
         PkgConfig::XCB
+        PkgConfig::JSON_C
         m
 )
 
@@ -317,4 +347,27 @@ target_link_libraries(agildo-xwayland-scale-test
     PRIVATE
         PkgConfig::WAYLAND_CLIENT
         PkgConfig::XCB
+)
+
+add_executable(agildo-settings-protocol-test
+    tests/settings_protocol_test.c
+    "${AGILDO_SETTINGS_CLIENT_H}"
+    "${AGILDO_SETTINGS_PROTOCOL_C}"
+)
+
+target_include_directories(agildo-settings-protocol-test
+    PRIVATE
+        ${CMAKE_CURRENT_BINARY_DIR}
+)
+
+target_compile_options(agildo-settings-protocol-test
+    PRIVATE
+        -Wall
+        -Wextra
+        -Wno-unused-parameter
+)
+
+target_link_libraries(agildo-settings-protocol-test
+    PRIVATE
+        PkgConfig::WAYLAND_CLIENT
 )
