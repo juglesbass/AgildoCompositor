@@ -117,6 +117,13 @@ if [[ ! -e "$PORTAL_FILE" ]]; then
 [preferred]
 default=kde;gtk
 org.freedesktop.impl.portal.Settings=kde;gtk
+org.freedesktop.impl.portal.ScreenCast=wlr;kde;gtk
+org.freedesktop.impl.portal.Screenshot=wlr;kde;gtk
+EOF
+elif ! grep -q '^org\.freedesktop\.impl\.portal\.ScreenCast=' "$PORTAL_FILE"; then
+    cat >>"$PORTAL_FILE" <<'EOF'
+org.freedesktop.impl.portal.ScreenCast=wlr;kde;gtk
+org.freedesktop.impl.portal.Screenshot=wlr;kde;gtk
 EOF
 fi
 
@@ -129,7 +136,7 @@ export MOZ_ENABLE_WAYLAND=1
 
 printf -v DOCK_QUOTED '%q' "$DOCK_BIN"
 if [[ "$SDDM_MODE" -eq 1 ]]; then
-    STARTUP_CMD="dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME MOZ_ENABLE_WAYLAND AGILDO_WALLPAPER >/dev/null 2>&1 || true; exec $DOCK_QUOTED"
+    STARTUP_CMD="dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME MOZ_ENABLE_WAYLAND AGILDO_WALLPAPER >/dev/null 2>&1 || true; exec $DOCK_QUOTED"
 else
     STARTUP_CMD="exec $DOCK_QUOTED"
 fi

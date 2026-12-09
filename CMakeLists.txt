@@ -19,8 +19,10 @@ pkg_check_modules(XKBCOMMON REQUIRED IMPORTED_TARGET xkbcommon)
 pkg_check_modules(PIXMAN REQUIRED IMPORTED_TARGET pixman-1)
 pkg_check_modules(GDK_PIXBUF REQUIRED IMPORTED_TARGET gdk-pixbuf-2.0)
 pkg_check_modules(LIBDRM REQUIRED IMPORTED_TARGET libdrm)
+pkg_check_modules(LIBINPUT REQUIRED IMPORTED_TARGET libinput)
 pkg_check_modules(GLESV2 REQUIRED IMPORTED_TARGET glesv2)
 pkg_check_modules(EGL REQUIRED IMPORTED_TARGET egl)
+pkg_check_modules(XCB REQUIRED IMPORTED_TARGET xcb xcb-icccm)
 
 set(LAYER_SHELL_XML "${CMAKE_CURRENT_SOURCE_DIR}/protocols/wlr-layer-shell-unstable-v1.xml")
 set(LAYER_SHELL_PROTOCOL_H "${CMAKE_CURRENT_BINARY_DIR}/wlr-layer-shell-unstable-v1-protocol.h")
@@ -147,8 +149,10 @@ target_link_libraries(agildo_wlr_bridge
         PkgConfig::PIXMAN
         PkgConfig::GDK_PIXBUF
         PkgConfig::LIBDRM
+        PkgConfig::LIBINPUT
         PkgConfig::GLESV2
         PkgConfig::EGL
+        PkgConfig::XCB
         m
 )
 

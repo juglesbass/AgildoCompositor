@@ -30,6 +30,24 @@ struct TestApp {
     bool has_settings;
     uint32_t scale_percent;
     uint32_t minimize_effect;
+    bool has_wallpaper;
+    char wallpaper_path[512];
+    bool has_cursor_cfg;
+    char cursor_theme[128];
+    uint32_t cursor_size;
+    bool has_pointer_cfg;
+    int32_t pointer_speed;
+    uint32_t pointer_accel;
+    uint32_t natural_scroll;
+    uint32_t tap_to_click;
+    bool has_keyboard_cfg;
+    char keyboard_layout[64];
+    char keyboard_variant[64];
+    uint32_t repeat_rate;
+    uint32_t repeat_delay;
+    bool topbar_revealed;
+    bool saw_topbar_revealed;
+    bool saw_topbar_hidden;
 };
 
 struct XdgState {
@@ -270,12 +288,90 @@ static void agildo_compositor_settings_cb(
     app->minimize_effect = minimize_effect;
 }
 
+static void agildo_topbar_reveal_changed_cb(
+    void *data,
+    struct agildo_shell_v1 *shell,
+    uint32_t revealed
+) {
+    (void)shell;
+    struct TestApp *app = data;
+    app->topbar_revealed = (revealed != 0);
+    if (app->topbar_revealed) {
+        app->saw_topbar_revealed = true;
+    } else {
+        app->saw_topbar_hidden = true;
+    }
+}
+
+static void agildo_wallpaper_changed_cb(
+    void *data,
+    struct agildo_shell_v1 *shell,
+    const char *path
+) {
+    (void)shell;
+    struct TestApp *app = data;
+    app->has_wallpaper = true;
+    snprintf(app->wallpaper_path, sizeof(app->wallpaper_path), "%s", path ? path : "");
+}
+
+static void agildo_cursor_config_changed_cb(
+    void *data,
+    struct agildo_shell_v1 *shell,
+    const char *theme,
+    uint32_t size
+) {
+    (void)shell;
+    struct TestApp *app = data;
+    app->has_cursor_cfg = true;
+    snprintf(app->cursor_theme, sizeof(app->cursor_theme), "%s", theme ? theme : "");
+    app->cursor_size = size;
+}
+
+static void agildo_pointer_config_changed_cb(
+    void *data,
+    struct agildo_shell_v1 *shell,
+    int32_t speed_percent,
+    uint32_t accel_profile,
+    uint32_t natural_scroll,
+    uint32_t tap_to_click
+) {
+    (void)shell;
+    struct TestApp *app = data;
+    app->has_pointer_cfg = true;
+    app->pointer_speed = speed_percent;
+    app->pointer_accel = accel_profile;
+    app->natural_scroll = natural_scroll;
+    app->tap_to_click = tap_to_click;
+}
+
+static void agildo_keyboard_config_changed_cb(
+    void *data,
+    struct agildo_shell_v1 *shell,
+    const char *layout,
+    const char *variant,
+    uint32_t repeat_rate,
+    uint32_t repeat_delay
+) {
+    (void)shell;
+    struct TestApp *app = data;
+    app->has_keyboard_cfg = true;
+    snprintf(app->keyboard_layout, sizeof(app->keyboard_layout), "%s", layout ? layout : "");
+    snprintf(app->keyboard_variant, sizeof(app->keyboard_variant), "%s", variant ? variant : "");
+    app->repeat_rate = repeat_rate;
+    app->repeat_delay = repeat_delay;
+}
+
 static const struct agildo_shell_v1_listener agildo_shell_listener = {
     .dock_occlusion_changed = agildo_dock_occlusion_cb,
     .focused_toplevel_changed = agildo_focused_toplevel_cb,
     .toplevel_thumbnail_frame = agildo_thumbnail_frame_cb,
     .dismiss_popups = agildo_dismiss_popups_cb,
     .compositor_settings = agildo_compositor_settings_cb,
+    .topbar_reveal_changed = agildo_topbar_reveal_changed_cb,
+    .wallpaper_changed = agildo_wallpaper_changed_cb,
+    .cursor_config_changed = agildo_cursor_config_changed_cb,
+    .pointer_config_changed = agildo_pointer_config_changed_cb,
+    .keyboard_config_changed = agildo_keyboard_config_changed_cb,
 };
 
 static void registry_global(
@@ -299,7 +395,7 @@ static void registry_global(
             registry, name, &zwlr_layer_shell_v1_interface, v
         );
     } else if (strcmp(interface, agildo_shell_v1_interface.name) == 0) {
-        uint32_t v = version < 5 ? version : 5;
+        uint32_t v = version < 8 ? version : 8;
         app->agildo_shell = wl_registry_bind(registry, name, &agildo_shell_v1_interface, v);
         app->agildo_shell_version = v;
         agildo_shell_v1_add_listener(app->agildo_shell, &agildo_shell_listener, app);
@@ -612,12 +708,21 @@ static int run_topbar_and_maximize_test(struct TestApp *app, const char *fifo_pa
         pump_wayland_ms(app->display, 240);
 
         if (cycle == 0) {
+            app->saw_topbar_revealed = false;
+            app->saw_topbar_hidden = false;
             /* Dwell at top edge y=0 -> 80ms dwell + 180ms reveal anim */
             if (!send_fifo_cmd(fifo_path, "move_cursor 200 0\n")) {
                 fprintf(stderr, "blur_topbar_test: falha ao enviar move_cursor top.\n");
                 return 1;
             }
             pump_wayland_ms(app->display, 420);
+            if (!app->saw_topbar_revealed || !app->topbar_revealed) {
+                fprintf(
+                    stderr,
+                    "blur_topbar_test: topbar_reveal_changed(1) nao recebido ao revelar topbar.\n"
+                );
+                return 1;
+            }
 
             /* Leave revealed band -> retract anim 180ms */
             if (!send_fifo_cmd(fifo_path, "move_cursor 200 300\n")) {
@@ -625,6 +730,13 @@ static int run_topbar_and_maximize_test(struct TestApp *app, const char *fifo_pa
                 return 1;
             }
             pump_wayland_ms(app->display, 340);
+            if (!app->saw_topbar_hidden || app->topbar_revealed) {
+                fprintf(
+                    stderr,
+                    "blur_topbar_test: topbar_reveal_changed(0) nao recebido ao retrair topbar.\n"
+                );
+                return 1;
+            }
         }
 
         /* Unmaximize + restore TopBar exclusive zone */
@@ -766,11 +878,160 @@ static int run_scale_and_minimize_effect_test(struct TestApp *app) {
     return 0;
 }
 
+static int run_wallpaper_and_blur_presentation_test(
+    struct TestApp *app,
+    const char *new_wallpaper_path
+) {
+    if (!app->has_wallpaper || app->wallpaper_path[0] == '\0') {
+        fprintf(stderr, "blur_topbar_test: wallpaper_changed inicial nao recebido.\n");
+        return 1;
+    }
+
+    struct wl_buffer *buf = create_shm_buffer(app->shm, 240, 160);
+    if (buf == NULL) {
+        return 1;
+    }
+
+    struct LayerState st = {0};
+    struct wl_surface *wl_surf = wl_compositor_create_surface(app->compositor);
+    struct zwlr_layer_surface_v1 *ls = zwlr_layer_shell_v1_get_layer_surface(
+        app->layer_shell,
+        wl_surf,
+        NULL,
+        ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY,
+        "agildodock-appmenu"
+    );
+    zwlr_layer_surface_v1_add_listener(ls, &layer_listener, &st);
+    zwlr_layer_surface_v1_set_size(ls, 240, 160);
+    zwlr_layer_surface_v1_set_anchor(ls, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP);
+    zwlr_layer_surface_v1_set_keyboard_interactivity(
+        ls, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND
+    );
+    wl_surface_commit(wl_surf);
+    wl_display_roundtrip(app->display);
+    wl_surface_attach(wl_surf, buf, 0, 0);
+
+    /* Fade-in e fade-out sincronizados de blur sem realocacao */
+    agildo_shell_v1_set_blur_region(app->agildo_shell, wl_surf, 16, 16, 208, 128, 18, 2, 1);
+    agildo_shell_v1_set_blur_presentation(app->agildo_shell, wl_surf, 22, 26, 196, 120, 0);
+    commit_and_wait_frames(app->display, wl_surf, 1);
+
+    agildo_shell_v1_set_blur_presentation(app->agildo_shell, wl_surf, 19, 21, 202, 124, 500);
+    pump_wayland_ms(app->display, 35);
+
+    agildo_shell_v1_set_blur_presentation(app->agildo_shell, wl_surf, 16, 16, 208, 128, 1000);
+    pump_wayland_ms(app->display, 35);
+
+    if (new_wallpaper_path != NULL && new_wallpaper_path[0] != '\0') {
+        agildo_shell_v1_set_wallpaper(app->agildo_shell, new_wallpaper_path);
+        pump_wayland_ms(app->display, 80);
+        if (strcmp(app->wallpaper_path, new_wallpaper_path) != 0) {
+            fprintf(
+                stderr,
+                "blur_topbar_test: wallpaper esperado '%s', obtido '%s'.\n",
+                new_wallpaper_path,
+                app->wallpaper_path
+            );
+            return 1;
+        }
+        /* Caminho invalido deve preservar o wallpaper ativo */
+        agildo_shell_v1_set_wallpaper(app->agildo_shell, "/nonexistent/agildo_invalid_wall.png");
+        wl_display_roundtrip(app->display);
+        if (strcmp(app->wallpaper_path, new_wallpaper_path) != 0) {
+            fprintf(stderr, "blur_topbar_test: wallpaper invalido sobrescreveu o estado ativo.\n");
+            return 1;
+        }
+    }
+
+    agildo_shell_v1_set_blur_presentation(app->agildo_shell, wl_surf, 19, 21, 202, 124, 450);
+    pump_wayland_ms(app->display, 35);
+    agildo_shell_v1_set_blur_presentation(app->agildo_shell, wl_surf, 22, 26, 196, 120, 0);
+    pump_wayland_ms(app->display, 35);
+    agildo_shell_v1_set_blur_region(app->agildo_shell, wl_surf, 0, 0, 0, 0, 0, 2, 0);
+
+    zwlr_layer_surface_v1_destroy(ls);
+    wl_surface_destroy(wl_surf);
+    wl_display_roundtrip(app->display);
+    wl_buffer_destroy(buf);
+    printf("[blur_topbar_test] PASS cenario D: wallpaper_changed, set_wallpaper ao vivo e set_blur_presentation\n");
+    return 0;
+}
+
+static int run_system_input_and_blurred_toplevel_test(struct TestApp *app) {
+    if (!app->has_cursor_cfg || !app->has_pointer_cfg || !app->has_keyboard_cfg) {
+        fprintf(
+            stderr,
+            "blur_topbar_test: configs v8 iniciais ausentes (cur=%d ptr=%d kb=%d).\n",
+            app->has_cursor_cfg ? 1 : 0,
+            app->has_pointer_cfg ? 1 : 0,
+            app->has_keyboard_cfg ? 1 : 0
+        );
+        return 1;
+    }
+
+    agildo_shell_v1_set_cursor_config(app->agildo_shell, "breeze_cursors", 32);
+    agildo_shell_v1_set_pointer_config(app->agildo_shell, 80, 0, 1, 1);
+    agildo_shell_v1_set_keyboard_config(app->agildo_shell, "br", "", 30, 450);
+    wl_display_roundtrip(app->display);
+
+    if (strcmp(app->cursor_theme, "breeze_cursors") != 0 || app->cursor_size != 32) {
+        fprintf(
+            stderr,
+            "blur_topbar_test: cursor esperado breeze_cursors@32, obtido %s@%u.\n",
+            app->cursor_theme,
+            app->cursor_size
+        );
+        return 1;
+    }
+    if (app->pointer_speed != 80 || app->pointer_accel != 0 ||
+        app->natural_scroll != 1 || app->tap_to_click != 1) {
+        fprintf(stderr, "blur_topbar_test: pointer_config_changed divergente.\n");
+        return 1;
+    }
+    if (strcmp(app->keyboard_layout, "br") != 0 || app->repeat_rate != 30 ||
+        app->repeat_delay != 450) {
+        fprintf(stderr, "blur_topbar_test: keyboard_config_changed divergente.\n");
+        return 1;
+    }
+
+    /* Janela xdg_toplevel com blur ativado no open_anim (cenario Settings) */
+    struct wl_buffer *buf = create_shm_buffer(app->shm, 520, 360);
+    if (buf == NULL) {
+        return 1;
+    }
+    struct XdgState st = {0};
+    struct wl_surface *wl_win = wl_compositor_create_surface(app->compositor);
+    struct xdg_surface *xdg_win = xdg_wm_base_get_xdg_surface(app->wm_base, wl_win);
+    xdg_surface_add_listener(xdg_win, &xdg_surface_listener, &st);
+    struct xdg_toplevel *top = xdg_surface_get_toplevel(xdg_win);
+    xdg_toplevel_add_listener(top, &xdg_toplevel_listener, &st);
+    xdg_toplevel_set_app_id(top, "agildo-settings-blur-open-test");
+    wl_surface_commit(wl_win);
+    wl_display_roundtrip(app->display);
+
+    wl_surface_attach(wl_win, buf, 0, 0);
+    agildo_shell_v1_set_blur_region(app->agildo_shell, wl_win, 0, 0, 520, 360, 12, 2, 1);
+    wl_surface_commit(wl_win);
+    pump_wayland_ms(app->display, 260);
+
+    xdg_toplevel_destroy(top);
+    xdg_surface_destroy(xdg_win);
+    wl_surface_destroy(wl_win);
+    wl_display_roundtrip(app->display);
+    wl_buffer_destroy(buf);
+
+    printf("[blur_topbar_test] PASS cenario E: cursor/pointer/keyboard v8 + toplevel com blur no open_anim\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const char *fifo_path = NULL;
+    const char *new_wallpaper_path = NULL;
     for (int i = 1; i + 1 < argc; ++i) {
         if (strcmp(argv[i], "--fifo") == 0) {
             fifo_path = argv[i + 1];
+        } else if (strcmp(argv[i], "--wallpaper") == 0) {
+            new_wallpaper_path = argv[i + 1];
         }
     }
 
@@ -787,7 +1048,7 @@ int main(int argc, char **argv) {
     wl_display_roundtrip(app.display);
 
     if (app.compositor == NULL || app.shm == NULL || app.wm_base == NULL ||
-        app.layer_shell == NULL || app.agildo_shell == NULL || app.agildo_shell_version < 5) {
+        app.layer_shell == NULL || app.agildo_shell == NULL || app.agildo_shell_version < 8) {
         fprintf(
             stderr,
             "blur_topbar_test: globais obrigatorios ausentes (agildo_shell v%u).\n",
@@ -803,6 +1064,12 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (run_scale_and_minimize_effect_test(&app) != 0) {
+        return 1;
+    }
+    if (run_wallpaper_and_blur_presentation_test(&app, new_wallpaper_path) != 0) {
+        return 1;
+    }
+    if (run_system_input_and_blurred_toplevel_test(&app) != 0) {
         return 1;
     }
 

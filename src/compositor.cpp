@@ -160,23 +160,30 @@ int Compositor::run() {
     }
 
     if (!options_.startup_command.empty()) {
-        std::signal(SIGCHLD, SIG_IGN);
         pid_t pid = fork();
         if (pid == 0) {
-            unsetenv("HYPRLAND_INSTANCE_SIGNATURE");
-            unsetenv("KDE_FULL_SESSION");
-            unsetenv("KDE_SESSION_VERSION");
-            unsetenv("SWAYSOCK");
-            unsetenv("DESKTOP_SESSION");
-            setenv("XDG_SESSION_TYPE", "wayland", 1);
-            setenv("XDG_CURRENT_DESKTOP", "agildo", 1);
-            if (std::getenv("QT_QPA_PLATFORMTHEME") == nullptr) {
-                setenv("QT_QPA_PLATFORMTHEME", "kde", 1);
-            }
+            pid_t gc = fork();
+            if (gc == 0) {
+                setsid();
+                std::signal(SIGCHLD, SIG_DFL);
+                unsetenv("HYPRLAND_INSTANCE_SIGNATURE");
+                unsetenv("KDE_FULL_SESSION");
+                unsetenv("KDE_SESSION_VERSION");
+                unsetenv("SWAYSOCK");
+                unsetenv("DESKTOP_SESSION");
+                setenv("XDG_SESSION_TYPE", "wayland", 1);
+                setenv("XDG_CURRENT_DESKTOP", "agildo", 1);
+                if (std::getenv("QT_QPA_PLATFORMTHEME") == nullptr) {
+                    setenv("QT_QPA_PLATFORMTHEME", "kde", 1);
+                }
 
-            execl("/bin/sh", "/bin/sh", "-c", options_.startup_command.c_str(), nullptr);
-            _exit(127);
-        } else if (pid < 0) {
+                execl("/bin/sh", "/bin/sh", "-c", options_.startup_command.c_str(), nullptr);
+                _exit(127);
+            }
+            _exit(0);
+        } else if (pid > 0) {
+            waitpid(pid, nullptr, 0);
+        } else {
             std::cerr << "[agildo] Aviso: falha ao executar comando inicial.\n";
         }
     }

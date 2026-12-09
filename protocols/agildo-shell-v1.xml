@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="agildo_shell_v1" version="5">
+  <interface name="agildo_shell_v1" version="8">
     <description summary="Private shell integration protocol between AgildoCompositor and AgildoDock">
       Provides dock geometry registration, real-time occlusion notifications,
       and active toplevel metadata push for the macOS-style dock and top bar.
@@ -158,6 +158,98 @@
       </description>
       <arg name="scale_percent" type="uint"/>
       <arg name="minimize_effect" type="uint" enum="minimize_effect"/>
+    </event>
+
+    <event name="topbar_reveal_changed" since="6">
+      <description summary="Notify whether the top bar is currently revealed over a maximized window">
+        Emitted whenever the compositor-driven top bar reveal state changes
+        between visible/animating over a maximized window (revealed=1) and
+        hidden/idle (revealed=0).
+      </description>
+      <arg name="revealed" type="uint"/>
+    </event>
+
+    <request name="set_wallpaper" since="7">
+      <description summary="Set compositor wallpaper path live and persist to compositor config">
+        Reloads the desktop wallpaper from the given local image path without
+        restarting the session, updates GPU blur backdrop caches immediately,
+        and persists the path to ~/.config/agildo/compositor.json.
+      </description>
+      <arg name="path" type="string"/>
+    </request>
+
+    <event name="wallpaper_changed" since="7">
+      <description summary="Notify current active wallpaper path on bind and whenever changed">
+        Reports the active wallpaper file path in the compositor (empty string if none).
+      </description>
+      <arg name="path" type="string"/>
+    </event>
+
+    <request name="set_blur_presentation" since="7">
+      <description summary="Update animated visual bounds and opacity of an existing blur region">
+        Adjusts the on-screen visual rect and opacity (0..1000 permille) of an
+        already-registered blur region on wl_surface without reallocating blur buffers.
+        Pass width/height &lt;= 0 to fall back to the registered blur region rect.
+      </description>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="opacity_permille" type="uint"/>
+    </request>
+
+    <request name="set_cursor_config" since="8">
+      <description summary="Set XCursor theme and size live and persist to compositor config">
+        Updates the compositor cursor theme (empty string uses default), cursor size
+        (clamped 16..64 px), exports XCURSOR_THEME/XCURSOR_SIZE, and persists to ~/.config/agildo/compositor.json.
+      </description>
+      <arg name="theme" type="string"/>
+      <arg name="size" type="uint"/>
+    </request>
+
+    <event name="cursor_config_changed" since="8">
+      <description summary="Notify active cursor theme and size on bind and whenever changed"/>
+      <arg name="theme" type="string"/>
+      <arg name="size" type="uint"/>
+    </event>
+
+    <request name="set_pointer_config" since="8">
+      <description summary="Set libinput pointer/touchpad configuration live and persist to compositor config">
+        Sets pointer speed (-100..100 percent), acceleration profile (0=adaptive, 1=flat),
+        natural scroll (0/1), and tap-to-click (0/1) on all libinput pointer devices.
+      </description>
+      <arg name="speed_percent" type="int"/>
+      <arg name="accel_profile" type="uint"/>
+      <arg name="natural_scroll" type="uint"/>
+      <arg name="tap_to_click" type="uint"/>
+    </request>
+
+    <event name="pointer_config_changed" since="8">
+      <description summary="Notify active libinput pointer configuration on bind and whenever changed"/>
+      <arg name="speed_percent" type="int"/>
+      <arg name="accel_profile" type="uint"/>
+      <arg name="natural_scroll" type="uint"/>
+      <arg name="tap_to_click" type="uint"/>
+    </event>
+
+    <request name="set_keyboard_config" since="8">
+      <description summary="Set XKB keyboard layout, variant, and key repeat info live">
+        Applies layout, variant, repeat rate (10..100/s) and repeat delay (150..1500 ms)
+        across all active keyboards and persists to ~/.config/agildo/compositor.json.
+      </description>
+      <arg name="layout" type="string"/>
+      <arg name="variant" type="string"/>
+      <arg name="repeat_rate" type="uint"/>
+      <arg name="repeat_delay" type="uint"/>
+    </request>
+
+    <event name="keyboard_config_changed" since="8">
+      <description summary="Notify active keyboard configuration on bind and whenever changed"/>
+      <arg name="layout" type="string"/>
+      <arg name="variant" type="string"/>
+      <arg name="repeat_rate" type="uint"/>
+      <arg name="repeat_delay" type="uint"/>
     </event>
   </interface>
 </protocol>

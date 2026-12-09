@@ -79,11 +79,11 @@ fi
 echo "[smoke] Iniciando compositor em modo ${MODE}..."
 if [[ "$MODE" == "headless" ]]; then
     AGILDO_SCALE=1.0 XDG_CONFIG_HOME="${TMP_DIR}/config" XDG_STATE_HOME="${TMP_DIR}/state" WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 \
-        timeout -k 2 20s "$BIN" -d --wallpaper "$WALLPAPER_ARG" --control-fifo "$FIFO" >"$LOG" 2>&1 &
+        timeout -k 2 20s "$BIN" -d --wallpaper "$WALLPAPER_ARG" --control-fifo "$FIFO" -s "true" >"$LOG" 2>&1 &
     COMP_PID=$!
 else
     AGILDO_SCALE=1.0 XDG_CONFIG_HOME="${TMP_DIR}/config" XDG_STATE_HOME="${TMP_DIR}/state" \
-        timeout -k 2 20s "$BIN" -d --wallpaper "$WALLPAPER_ARG" --control-fifo "$FIFO" >"$LOG" 2>&1 &
+        timeout -k 2 20s "$BIN" -d --wallpaper "$WALLPAPER_ARG" --control-fifo "$FIFO" -s "true" >"$LOG" 2>&1 &
     COMP_PID=$!
 fi
 
@@ -117,6 +117,15 @@ for iface in \
     xdg_activation_v1 \
     zxdg_decoration_manager_v1 \
     wp_cursor_shape_manager_v1 \
+    zwp_relative_pointer_manager_v1 \
+    zwp_pointer_constraints_v1 \
+    zwp_idle_inhibit_manager_v1 \
+    zwp_keyboard_shortcuts_inhibit_manager_v1 \
+    wp_tearing_control_manager_v1 \
+    zwlr_screencopy_manager_v1 \
+    zwlr_export_dmabuf_manager_v1 \
+    ext_image_copy_capture_manager_v1 \
+    ext_output_image_capture_source_manager_v1 \
     agildo_shell_v1; do
     if ! printf '%s\n' "$WINFO" | grep -q "interface: '${iface}'"; then
         echo "ERRO: Global Wayland ausente: ${iface}" >&2
@@ -125,6 +134,25 @@ for iface in \
     fi
 done
 echo "[smoke] PASS: Globais Fase 2 expostos (layer_shell, foreign_toplevel, output_manager, xdg_output)"
+
+# Fase 5B: valida inicializacao do XWayland e ativacao sob demanda com xdpyinfo
+wait_for_log '\[agildo:xwayland\] initialized DISPLAY=:' 30
+X_DISPLAY="$(sed -n 's/.*\[agildo:xwayland\] initialized DISPLAY=\([^[:space:]]*\).*/\1/p' "$LOG" | head -n1)"
+if [[ -z "$X_DISPLAY" ]]; then
+    echo "ERRO: Nao foi possivel extrair DISPLAY do XWayland." >&2
+    exit 1
+fi
+if command -v xdpyinfo >/dev/null 2>&1; then
+    if ! DISPLAY="$X_DISPLAY" timeout 8 xdpyinfo >/dev/null 2>&1; then
+        echo "ERRO: xdpyinfo falhou em DISPLAY=${X_DISPLAY}." >&2
+        cat "$LOG" >&2 || true
+        exit 1
+    fi
+    wait_for_log '\[agildo:xwayland\] ready DISPLAY=' 30
+    echo "[smoke] PASS: XWayland ativo e validado em DISPLAY=${X_DISPLAY}"
+else
+    echo "[smoke] PASS: XWayland inicializado em DISPLAY=${X_DISPLAY} (xdpyinfo ausente)"
+fi
 
 # Teste de clipboard host -> nested (sem alterar o clipboard do host)
 if [[ "$MODE" == "nested" ]] && command -v wl-paste >/dev/null 2>&1; then
@@ -220,6 +248,16 @@ wait_for_log '\[agildo:morph_anim\] id=2 type=unmaximize done' 40
 echo "[smoke] PASS: Janela id=2 restaurada para geometria anterior (${INIT_POS2} com morph suave)"
 step_pause
 
+# 3a. Fullscreen direct scanout (fullscreen_tree) e restauracao em id=2
+printf 'toggle_fullscreen\n' > "$FIFO"
+wait_for_log '\[agildo:fullscreen\] id=2 fullscreen=1' 30
+wait_for_log '\[agildo:scanout\] output=.* fullscreen_direct=1' 40
+printf 'toggle_fullscreen\n' > "$FIFO"
+wait_for_log '\[agildo:fullscreen\] id=2 fullscreen=0' 30
+wait_for_log '\[agildo:scanout\] output=.* fullscreen_direct=0' 40
+echo "[smoke] PASS: Fullscreen direct scanout (fullscreen_tree) e restauracao OK"
+step_pause
+
 # 3b. Protocolo agildo_shell_v1 (foco, colisao fisica, oclusao) + minimizar/restaurar com animacao
 WAYLAND_DISPLAY="$SOCKET_NAME" timeout 15s "$FOREIGN_TEST" --title AgildoTest2 --fifo "$FIFO"
 wait_for_log '\[agildo:shell\] bind agildo_shell_v1' 20
@@ -278,8 +316,13 @@ wait_for_log '\[agildo:focus\] id=1 prev_id=0 .*raised=1' 40
 echo "[smoke] PASS: xdg_popup aninhado e sem pai (NULL) configurados sem crash"
 step_pause
 
-# 4a-bis. Teste de regressao blur UAF (destruicao abrupta) + topbar reveal/retract + 2x maximize/unmaximize + escala/squash
-WAYLAND_DISPLAY="$SOCKET_NAME" timeout 15s "$BLUR_TOPBAR_TEST" --fifo "$FIFO"
+# 4a-bis. Teste de regressao blur UAF (destruicao abrupta) + topbar reveal/retract + 2x maximize/unmaximize + escala/squash + wallpaper v7 + blur presentation
+WALLPAPER_ARG2="${TMP_DIR}/wall2.ppm"
+python3 -c '
+with open("'"$WALLPAPER_ARG2"'", "wb") as f:
+    f.write(b"P6\n16 16\n255\n" + b"\x80\x20\x40" * (16 * 16))
+'
+WAYLAND_DISPLAY="$SOCKET_NAME" timeout 15s "$BLUR_TOPBAR_TEST" --fifo "$FIFO" --wallpaper "$WALLPAPER_ARG2"
 wait_for_log '\[agildo:topbar_reveal\] id=[0-9]+ hidden' 40
 wait_for_log '\[agildo:topbar_reveal\] id=[0-9]+ reveal_start' 40
 wait_for_log '\[agildo:topbar_reveal\] id=[0-9]+ revealed' 40
@@ -289,8 +332,12 @@ wait_for_log '\[agildo:scale\] live scale_percent=150' 40
 wait_for_log '\[agildo:settings\] minimize_effect=1 \(squash\)' 40
 wait_for_log '\[agildo:anim\] id=[0-9]+ type=minimize start .* effect=squash' 40
 wait_for_log '\[agildo:settings\] minimize_effect=0 \(magic_lamp\)' 40
+wait_for_log '\[agildo:wallpaper\] switched path=.*wall2\.ppm' 40
+wait_for_log '\[agildo:cursor\] theme=.*breeze_cursors.* size=32' 40
+wait_for_log '\[agildo:pointer\] speed=80% ' 40
+wait_for_log '\[agildo:keyboard\] layout=.*br.* rate=30 delay=450' 40
 CFG_JSON="${TMP_DIR}/config/agildo/compositor.json"
-if [[ ! -f "$CFG_JSON" ]] || ! grep -q '"scale_percent"' "$CFG_JSON" || ! grep -q '"minimize_effect"' "$CFG_JSON"; then
+if [[ ! -f "$CFG_JSON" ]] || ! grep -q '"scale_percent"' "$CFG_JSON" || ! grep -q '"minimize_effect"' "$CFG_JSON" || ! grep -q '"wallpaper_path"' "$CFG_JSON" || ! grep -q 'wall2\.ppm' "$CFG_JSON" || ! grep -q '"cursor_size": 32' "$CFG_JSON" || ! grep -q '"pointer_speed_percent": 80' "$CFG_JSON" || ! grep -q '"repeat_rate": 30' "$CFG_JSON"; then
     echo "ERRO: compositor.json ausente ou incompleto em ${CFG_JSON}" >&2
     cat "$CFG_JSON" >&2 || true
     exit 1
@@ -301,7 +348,7 @@ if [[ "${BLUR_UPDATE_COUNT:-0}" -gt 1 ]]; then
     cat "$LOG" >&2 || true
     exit 1
 fi
-echo "[smoke] PASS: Regressao blur UAF, topbar reveal/retract, desmaximizar, escala ao vivo e efeito squash"
+echo "[smoke] PASS: Regressao blur UAF, topbar reveal/retract, desmaximizar, escala ao vivo, squash, wallpaper v7 e blur presentation"
 step_pause
 
 # 4b. Clique no fundo (desktop ativo) e persistencia de window_positions.json
