@@ -541,6 +541,34 @@ struct AgildoXwaylandView {
     bool open_fade_active;
     struct timespec open_fade_start;
 
+    bool has_minimize_target;
+    struct wlr_box minimize_target_local;
+    struct wlr_box minimize_target;
+
+    enum AgildoAnimKind anim_kind;
+    uint32_t anim_effect_mode;
+    int anim_duration_ms;
+    struct timespec anim_start;
+    bool anim_clock_started;
+    double anim_start_progress;
+    double anim_last_progress;
+    bool anim_horizontal;
+    struct wlr_box anim_win_box;
+    struct wlr_box anim_icon_box;
+    int anim_restore_x;
+    int anim_restore_y;
+    struct wlr_scene_tree *anim_tree;
+    struct wlr_buffer *anim_buffer;
+    struct wlr_scene_buffer *anim_slices[AGILDO_GENIE_SLICES];
+    struct wlr_scene_rect *anim_fallback_rect;
+
+    uint8_t *thumb_pixels;
+    uint32_t thumb_width;
+    uint32_t thumb_height;
+    uint32_t thumb_stride;
+    uint64_t last_thumb_capture_ms;
+    uint64_t last_min_frame_done_ms;
+
     struct wlr_output *foreign_output;
     struct wlr_foreign_toplevel_handle_v1 *foreign_handle;
 
@@ -548,6 +576,7 @@ struct AgildoXwaylandView {
     struct wl_listener dissociate;
     struct wl_listener map;
     struct wl_listener unmap;
+    struct wl_listener commit;
     struct wl_listener destroy;
     struct wl_listener request_configure;
     struct wl_listener request_move;
@@ -556,8 +585,11 @@ struct AgildoXwaylandView {
     struct wl_listener request_fullscreen;
     struct wl_listener request_minimize;
     struct wl_listener request_activate;
+    struct wl_listener request_skip_taskbar;
     struct wl_listener set_title;
     struct wl_listener set_class;
+    struct wl_listener set_parent;
+    struct wl_listener set_window_type;
     struct wl_listener set_override_redirect;
     struct wl_listener set_geometry;
 
@@ -774,6 +806,30 @@ static void focus_xwayland_view(struct AgildoXwaylandView *view);
 static void set_xwayland_maximized(struct AgildoXwaylandView *view, bool maximize);
 static void set_xwayland_fullscreen(struct AgildoXwaylandView *view, bool fullscreen);
 static void set_xwayland_minimized(struct AgildoXwaylandView *view, bool minimize);
+static const char *xwayland_effective_app_id(const struct wlr_xwayland_surface *xs);
+static bool xwayland_should_skip_taskbar(const struct AgildoXwaylandView *view);
+static bool capture_xwayland_snapshot(
+    struct AgildoXwaylandView *view,
+    int max_dim,
+    struct AgildoToplevelSnapshot *out
+);
+static void send_xwayland_thumbnail_to_resource(
+    struct AgildoXwaylandView *view,
+    struct wl_resource *resource
+);
+static void broadcast_xwayland_thumbnail(struct AgildoXwaylandView *view);
+static void capture_and_broadcast_xwayland_thumbnail(
+    struct AgildoXwaylandView *view,
+    bool force
+);
+static void cancel_xwayland_animation(struct AgildoXwaylandView *view);
+static bool apply_foreign_set_rectangle_event(
+    uint32_t id,
+    const struct wlr_foreign_toplevel_handle_v1_set_rectangle_event *event,
+    bool *out_has_target,
+    struct wlr_box *out_local,
+    struct wlr_box *out_layout
+);
 static void desktop_node_at_ex(
     struct AgildoServer *server,
     double lx,
@@ -1358,9 +1414,7 @@ static void broadcast_focused_toplevel(struct AgildoServer *server) {
                !focused_xv->override_redirect && server->focused_layer == NULL &&
                focused_xv->xsurface != NULL) {
         id = focused_xv->id;
-        app_id = focused_xv->xsurface->class
-            ? focused_xv->xsurface->class
-            : (focused_xv->xsurface->instance ? focused_xv->xsurface->instance : "");
+        app_id = xwayland_effective_app_id(focused_xv->xsurface);
         title = focused_xv->xsurface->title ? focused_xv->xsurface->title : "";
         maximized = focused_xv->maximized;
         fullscreen = focused_xv->fullscreen;
@@ -3134,31 +3188,65 @@ static double agildo_smoothstep(double t) {
     return t * t * (3.0 - 2.0 * t);
 }
 
+static void cancel_anim_tree_resources(
+    struct AgildoServer *server,
+    struct wlr_scene_tree **tree_io,
+    struct wlr_scene_buffer *slices[AGILDO_GENIE_SLICES],
+    struct wlr_scene_rect **fallback_rect_io,
+    struct wlr_buffer **buffer_io
+) {
+    if (tree_io != NULL && *tree_io != NULL) {
+        if (server != NULL && server->scene != NULL && !server->destroying) {
+            wlr_scene_node_destroy(&(*tree_io)->node);
+        }
+        *tree_io = NULL;
+    }
+    if (fallback_rect_io != NULL) {
+        *fallback_rect_io = NULL;
+    }
+    if (slices != NULL) {
+        for (int i = 0; i < AGILDO_GENIE_SLICES; ++i) {
+            slices[i] = NULL;
+        }
+    }
+    if (buffer_io != NULL && *buffer_io != NULL) {
+        wlr_buffer_unlock(*buffer_io);
+        *buffer_io = NULL;
+    }
+}
+
 static void cancel_toplevel_animation(struct AgildoToplevel *toplevel) {
     if (toplevel == NULL) {
         return;
     }
-
-    if (toplevel->anim_tree != NULL) {
-        if (toplevel->server != NULL &&
-            toplevel->server->scene != NULL &&
-            !toplevel->server->destroying) {
-            wlr_scene_node_destroy(&toplevel->anim_tree->node);
-        }
-        toplevel->anim_tree = NULL;
-        toplevel->anim_fallback_rect = NULL;
-        for (int i = 0; i < AGILDO_GENIE_SLICES; ++i) {
-            toplevel->anim_slices[i] = NULL;
-        }
-    }
-    if (toplevel->anim_buffer != NULL) {
-        wlr_buffer_unlock(toplevel->anim_buffer);
-        toplevel->anim_buffer = NULL;
-    }
+    cancel_anim_tree_resources(
+        toplevel->server,
+        &toplevel->anim_tree,
+        toplevel->anim_slices,
+        &toplevel->anim_fallback_rect,
+        &toplevel->anim_buffer
+    );
     toplevel->anim_kind = AGILDO_ANIM_NONE;
     toplevel->anim_clock_started = false;
     toplevel->anim_start_progress = 0.0;
     toplevel->anim_last_progress = 0.0;
+}
+
+static void cancel_xwayland_animation(struct AgildoXwaylandView *view) {
+    if (view == NULL) {
+        return;
+    }
+    cancel_anim_tree_resources(
+        view->server,
+        &view->anim_tree,
+        view->anim_slices,
+        &view->anim_fallback_rect,
+        &view->anim_buffer
+    );
+    view->anim_kind = AGILDO_ANIM_NONE;
+    view->anim_clock_started = false;
+    view->anim_start_progress = 0.0;
+    view->anim_last_progress = 0.0;
 }
 
 struct AgildoBestSurfaceCtx {
@@ -3508,6 +3596,136 @@ static bool capture_toplevel_snapshot(
                         src_box.height *= rh;
                     }
                 }
+            }
+            out->src_box = src_box;
+            clamp_fbox_to_dims(
+                &out->src_box, (double)out->buffer->width, (double)out->buffer->height
+            );
+            out->transform = fallback->current.transform;
+            out->logical_width = geo.width;
+            out->logical_height = geo.height;
+            out->surface_count = 1;
+            out->is_composite = false;
+            out->is_opaque = wlr_buffer_is_opaque(&fallback->buffer->base);
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool capture_xwayland_snapshot(
+    struct AgildoXwaylandView *view,
+    int max_dim,
+    struct AgildoToplevelSnapshot *out
+) {
+    if (out != NULL) {
+        memset(out, 0, sizeof(*out));
+    }
+    if (view == NULL || view->server == NULL || view->xsurface == NULL ||
+        view->xsurface->surface == NULL || out == NULL) {
+        return false;
+    }
+
+    struct AgildoServer *server = view->server;
+    struct wlr_xwayland_surface *xs = view->xsurface;
+    struct wlr_surface *root_surface = xs->surface;
+
+    int geo_w = root_surface->current.width > 0 ? root_surface->current.width : (int)xs->width;
+    int geo_h = root_surface->current.height > 0 ? root_surface->current.height : (int)xs->height;
+    if (geo_w <= 0 || geo_h <= 0) {
+        return false;
+    }
+    struct wlr_box geo = {.x = 0, .y = 0, .width = geo_w, .height = geo_h};
+
+    int limit = max_dim > 0 ? max_dim : 2048;
+    float scale = 1.0f;
+    struct AgildoOutput *output = get_xwayland_output(view);
+    if (output != NULL && output->wlr_output != NULL && output->wlr_output->scale > 0.0f) {
+        scale = output->wlr_output->scale;
+    }
+
+    double eff_scale = (double)scale;
+    int px_w = (int)round((double)geo.width * eff_scale);
+    int px_h = (int)round((double)geo.height * eff_scale);
+    if (px_w > limit || px_h > limit) {
+        int longest = px_w > px_h ? px_w : px_h;
+        eff_scale *= (double)limit / (double)longest;
+        px_w = (int)round((double)geo.width * eff_scale);
+        px_h = (int)round((double)geo.height * eff_scale);
+    }
+    if (px_w < 1) px_w = 1;
+    if (px_h < 1) px_h = 1;
+
+    struct AgildoRenderCountCtx count_ctx = {0};
+    wlr_surface_for_each_surface(root_surface, count_renderable_surface, &count_ctx);
+    if (count_ctx.count > 0 && server->renderer != NULL && server->allocator != NULL) {
+        struct wlr_buffer *offscreen = NULL;
+        struct wlr_render_pass *pass = NULL;
+        if (alloc_offscreen_render_target(server, px_w, px_h, &offscreen, &pass)) {
+            struct wlr_render_color snap_bg = {0.0f, 0.0f, 0.0f, 0.0f};
+            wlr_render_pass_add_rect(
+                pass,
+                &(struct wlr_render_rect_options){
+                    .box = {0, 0, px_w, px_h},
+                    .color = snap_bg,
+                    .blend_mode = WLR_RENDER_BLEND_MODE_NONE,
+                }
+            );
+            struct AgildoCompositeCtx rctx = {
+                .pass = pass,
+                .geo = geo,
+                .eff_scale = eff_scale,
+                .px_w = px_w,
+                .px_h = px_h,
+                .surface_count = 0,
+            };
+            wlr_surface_for_each_surface(
+                root_surface, render_surface_into_snapshot, &rctx
+            );
+            bool submitted = wlr_render_pass_submit(pass);
+            if (submitted && rctx.surface_count > 0) {
+                wlr_buffer_lock(offscreen);
+                wlr_buffer_drop(offscreen);
+                out->buffer = offscreen;
+                out->src_box = (struct wlr_fbox){
+                    .x = 0.0,
+                    .y = 0.0,
+                    .width = (double)px_w,
+                    .height = (double)px_h,
+                };
+                out->transform = WL_OUTPUT_TRANSFORM_NORMAL;
+                out->logical_width = geo.width;
+                out->logical_height = geo.height;
+                out->surface_count = rctx.surface_count;
+                out->is_composite = true;
+                out->is_opaque = false;
+                return true;
+            }
+            wlr_buffer_drop(offscreen);
+        }
+    }
+
+    struct AgildoBestSurfaceCtx bctx = {
+        .root_surface = root_surface,
+        .best_surface = NULL,
+        .best_tier = -1,
+        .best_area = 0,
+    };
+    wlr_surface_for_each_surface(root_surface, pick_best_buffered_surface_fallback, &bctx);
+    struct wlr_surface *fallback = bctx.best_surface != NULL
+        ? bctx.best_surface
+        : (root_surface->buffer != NULL ? root_surface : NULL);
+    if (fallback != NULL && fallback->buffer != NULL) {
+        out->buffer = wlr_buffer_lock(&fallback->buffer->base);
+        if (out->buffer != NULL) {
+            struct wlr_fbox src_box = {0};
+            wlr_surface_get_buffer_source_box(fallback, &src_box);
+            if (src_box.width <= 0.0 || src_box.height <= 0.0) {
+                src_box.x = 0.0;
+                src_box.y = 0.0;
+                src_box.width = (double)out->buffer->width;
+                src_box.height = (double)out->buffer->height;
             }
             out->src_box = src_box;
             clamp_fbox_to_dims(
@@ -4197,90 +4415,86 @@ static void start_toplevel_close_animation(struct AgildoToplevel *toplevel) {
     schedule_output_frames(server);
 }
 
-static bool create_toplevel_genie_tree(struct AgildoToplevel *toplevel) {
-    if (toplevel == NULL || toplevel->server == NULL ||
-        toplevel->server->anim_layer == NULL) {
+static bool create_genie_slices_tree(
+    struct AgildoServer *server,
+    uint32_t id,
+    const struct AgildoToplevelSnapshot *snap_in,
+    bool has_snap,
+    uint32_t effect_mode,
+    bool horizontal,
+    struct wlr_box *win_box_io,
+    struct wlr_scene_tree **tree_io,
+    struct wlr_buffer **buffer_io,
+    struct wlr_scene_buffer *slices[AGILDO_GENIE_SLICES],
+    struct wlr_scene_rect **fallback_rect_io
+) {
+    if (server == NULL || server->anim_layer == NULL || tree_io == NULL ||
+        buffer_io == NULL || fallback_rect_io == NULL || win_box_io == NULL) {
         return false;
     }
 
-    if (toplevel->anim_tree != NULL) {
-        if (!toplevel->server->destroying && toplevel->server->scene != NULL) {
-            wlr_scene_node_destroy(&toplevel->anim_tree->node);
-        }
-        toplevel->anim_tree = NULL;
-        toplevel->anim_fallback_rect = NULL;
-        for (int i = 0; i < AGILDO_GENIE_SLICES; ++i) {
-            toplevel->anim_slices[i] = NULL;
-        }
-    }
-    if (toplevel->anim_buffer != NULL) {
-        wlr_buffer_unlock(toplevel->anim_buffer);
-        toplevel->anim_buffer = NULL;
-    }
+    cancel_anim_tree_resources(server, tree_io, slices, fallback_rect_io, buffer_io);
 
-    toplevel->anim_tree = wlr_scene_tree_create(toplevel->server->anim_layer);
-    if (toplevel->anim_tree == NULL) {
+    *tree_io = wlr_scene_tree_create(server->anim_layer);
+    if (*tree_io == NULL) {
         return false;
     }
-    wlr_scene_node_raise_to_top(&toplevel->anim_tree->node);
+    wlr_scene_node_raise_to_top(&(*tree_io)->node);
 
-    struct AgildoToplevelSnapshot snap = {0};
-    if (capture_toplevel_snapshot(toplevel, 2048, &snap) && snap.buffer != NULL) {
-        toplevel->anim_buffer = snap.buffer;
-        if (snap.logical_width > 0 && snap.logical_height > 0) {
-            toplevel->anim_win_box.width = snap.logical_width;
-            toplevel->anim_win_box.height = snap.logical_height;
+    if (has_snap && snap_in != NULL && snap_in->buffer != NULL) {
+        *buffer_io = snap_in->buffer;
+        if (snap_in->logical_width > 0 && snap_in->logical_height > 0) {
+            win_box_io->width = snap_in->logical_width;
+            win_box_io->height = snap_in->logical_height;
         }
         wlr_log(
             WLR_DEBUG,
             "[agildo:genie] id=%u mode=%s snapshot=%dx%d logical=%dx%d surfaces=%d",
-            toplevel->id,
-            snap.is_composite ? "composite" : "fallback",
-            toplevel->anim_buffer->width,
-            toplevel->anim_buffer->height,
-            snap.logical_width,
-            snap.logical_height,
-            snap.surface_count
+            id,
+            snap_in->is_composite ? "composite" : "fallback",
+            (*buffer_io)->width,
+            (*buffer_io)->height,
+            snap_in->logical_width,
+            snap_in->logical_height,
+            snap_in->surface_count
         );
 
-        struct wlr_fbox src_box = snap.src_box;
-        if (toplevel->anim_effect_mode == AGILDO_SHELL_V1_MINIMIZE_EFFECT_SQUASH) {
+        struct wlr_fbox src_box = snap_in->src_box;
+        if (effect_mode == AGILDO_SHELL_V1_MINIMIZE_EFFECT_SQUASH) {
             struct wlr_scene_buffer *slice =
-                wlr_scene_buffer_create(toplevel->anim_tree, toplevel->anim_buffer);
+                wlr_scene_buffer_create(*tree_io, *buffer_io);
             if (slice == NULL) {
                 return false;
             }
             clamp_fbox_to_dims(
                 &src_box,
-                (double)toplevel->anim_buffer->width,
-                (double)toplevel->anim_buffer->height
+                (double)(*buffer_io)->width,
+                (double)(*buffer_io)->height
             );
             wlr_scene_buffer_set_source_box(slice, &src_box);
-            wlr_scene_buffer_set_transform(slice, snap.transform);
+            wlr_scene_buffer_set_transform(slice, snap_in->transform);
             wlr_scene_buffer_set_filter_mode(slice, WLR_SCALE_FILTER_BILINEAR);
-            toplevel->anim_slices[0] = slice;
+            slices[0] = slice;
             return true;
         }
 
         for (int i = 0; i < AGILDO_GENIE_SLICES; ++i) {
             struct wlr_scene_buffer *slice =
-                wlr_scene_buffer_create(toplevel->anim_tree, toplevel->anim_buffer);
+                wlr_scene_buffer_create(*tree_io, *buffer_io);
             if (slice == NULL) {
                 continue;
             }
 
             struct wlr_fbox slice_src = src_box;
-            if (toplevel->anim_horizontal) {
-                double f0 = (double)i / (double)AGILDO_GENIE_SLICES;
-                double f1 = (double)(i + 1) / (double)AGILDO_GENIE_SLICES;
+            double f0 = (double)i / (double)AGILDO_GENIE_SLICES;
+            double f1 = (double)(i + 1) / (double)AGILDO_GENIE_SLICES;
+            if (horizontal) {
                 slice_src.x = src_box.x + src_box.width * f0;
                 slice_src.width = src_box.width * (f1 - f0);
                 if (slice_src.width < 1.0) {
                     slice_src.width = 1.0;
                 }
             } else {
-                double f0 = (double)i / (double)AGILDO_GENIE_SLICES;
-                double f1 = (double)(i + 1) / (double)AGILDO_GENIE_SLICES;
                 slice_src.y = src_box.y + src_box.height * f0;
                 slice_src.height = src_box.height * (f1 - f0);
                 if (slice_src.height < 1.0) {
@@ -4290,13 +4504,13 @@ static bool create_toplevel_genie_tree(struct AgildoToplevel *toplevel) {
 
             clamp_fbox_to_dims(
                 &slice_src,
-                (double)toplevel->anim_buffer->width,
-                (double)toplevel->anim_buffer->height
+                (double)(*buffer_io)->width,
+                (double)(*buffer_io)->height
             );
             wlr_scene_buffer_set_source_box(slice, &slice_src);
-            wlr_scene_buffer_set_transform(slice, snap.transform);
+            wlr_scene_buffer_set_transform(slice, snap_in->transform);
             wlr_scene_buffer_set_filter_mode(slice, WLR_SCALE_FILTER_BILINEAR);
-            toplevel->anim_slices[i] = slice;
+            slices[i] = slice;
         }
         return true;
     }
@@ -4304,29 +4518,84 @@ static bool create_toplevel_genie_tree(struct AgildoToplevel *toplevel) {
     wlr_log(
         WLR_DEBUG,
         "[agildo:genie] id=%u mode=rect snapshot=0x0 logical=%dx%d surfaces=0",
-        toplevel->id,
-        toplevel->anim_win_box.width,
-        toplevel->anim_win_box.height
+        id,
+        win_box_io->width,
+        win_box_io->height
     );
     const float fallback_color[4] = {0.09f, 0.10f, 0.12f, 1.0f};
-    toplevel->anim_fallback_rect = wlr_scene_rect_create(
-        toplevel->anim_tree,
-        toplevel->anim_win_box.width > 0 ? toplevel->anim_win_box.width : 100,
-        toplevel->anim_win_box.height > 0 ? toplevel->anim_win_box.height : 100,
+    *fallback_rect_io = wlr_scene_rect_create(
+        *tree_io,
+        win_box_io->width > 0 ? win_box_io->width : 100,
+        win_box_io->height > 0 ? win_box_io->height : 100,
         fallback_color
     );
-    return toplevel->anim_fallback_rect != NULL;
+    return *fallback_rect_io != NULL;
 }
 
-static void apply_toplevel_genie_progress(struct AgildoToplevel *toplevel, double progress) {
-    if (toplevel == NULL || toplevel->anim_tree == NULL) {
+static bool create_toplevel_genie_tree(struct AgildoToplevel *toplevel) {
+    if (toplevel == NULL || toplevel->server == NULL) {
+        return false;
+    }
+    struct AgildoToplevelSnapshot snap = {0};
+    bool has_snap = capture_toplevel_snapshot(toplevel, 2048, &snap);
+    return create_genie_slices_tree(
+        toplevel->server,
+        toplevel->id,
+        &snap,
+        has_snap,
+        toplevel->anim_effect_mode,
+        toplevel->anim_horizontal,
+        &toplevel->anim_win_box,
+        &toplevel->anim_tree,
+        &toplevel->anim_buffer,
+        toplevel->anim_slices,
+        &toplevel->anim_fallback_rect
+    );
+}
+
+static bool create_xwayland_genie_tree(struct AgildoXwaylandView *view) {
+    if (view == NULL || view->server == NULL) {
+        return false;
+    }
+    struct AgildoToplevelSnapshot snap = {0};
+    bool has_snap = capture_xwayland_snapshot(view, 2048, &snap);
+    return create_genie_slices_tree(
+        view->server,
+        view->id,
+        &snap,
+        has_snap,
+        view->anim_effect_mode,
+        view->anim_horizontal,
+        &view->anim_win_box,
+        &view->anim_tree,
+        &view->anim_buffer,
+        view->anim_slices,
+        &view->anim_fallback_rect
+    );
+}
+
+static void apply_genie_tree_progress(
+    enum AgildoAnimKind anim_kind,
+    uint32_t effect_mode,
+    bool horizontal,
+    const struct wlr_box *win_box,
+    const struct wlr_box *icon_box,
+    struct wlr_scene_tree *anim_tree,
+    struct wlr_scene_rect *fallback_rect,
+    struct wlr_scene_buffer *slices[AGILDO_GENIE_SLICES],
+    double progress,
+    double *last_progress_out
+) {
+    if (anim_tree == NULL || win_box == NULL || icon_box == NULL) {
         return;
     }
 
     progress = agildo_clamp01(progress);
-    toplevel->anim_last_progress = progress;
+    if (last_progress_out != NULL) {
+        *last_progress_out = progress;
+    }
 
-    double p = (toplevel->anim_kind == AGILDO_ANIM_MINIMIZING)
+    double p = (anim_kind == AGILDO_ANIM_MINIMIZING)
         ? progress
         : (1.0 - progress);
 
@@ -4337,17 +4606,17 @@ static void apply_toplevel_genie_progress(struct AgildoToplevel *toplevel, doubl
     /* Magic lamp keeps full opacity during the whole trajectory. */
     float opacity = 1.0f;
 
-    double win_x = (double)toplevel->anim_win_box.x;
-    double win_y = (double)toplevel->anim_win_box.y;
-    double win_w = (double)(toplevel->anim_win_box.width > 16 ? toplevel->anim_win_box.width : 16);
-    double win_h = (double)(toplevel->anim_win_box.height > 16 ? toplevel->anim_win_box.height : 16);
+    double win_x = (double)win_box->x;
+    double win_y = (double)win_box->y;
+    double win_w = (double)(win_box->width > 16 ? win_box->width : 16);
+    double win_h = (double)(win_box->height > 16 ? win_box->height : 16);
 
-    double icon_x = (double)toplevel->anim_icon_box.x;
-    double icon_y = (double)toplevel->anim_icon_box.y;
-    double icon_w = (double)(toplevel->anim_icon_box.width > 8 ? toplevel->anim_icon_box.width : 8);
-    double icon_h = (double)(toplevel->anim_icon_box.height > 8 ? toplevel->anim_icon_box.height : 8);
+    double icon_x = (double)icon_box->x;
+    double icon_y = (double)icon_box->y;
+    double icon_w = (double)(icon_box->width > 8 ? icon_box->width : 8);
+    double icon_h = (double)(icon_box->height > 8 ? icon_box->height : 8);
 
-    if (toplevel->anim_fallback_rect != NULL) {
+    if (fallback_rect != NULL) {
         double eased = agildo_smoothstep(p);
         int fx = (int)round(win_x + (icon_x - win_x) * eased);
         int fy = (int)round(win_y + (icon_y - win_y) * eased);
@@ -4361,14 +4630,14 @@ static void apply_toplevel_genie_progress(struct AgildoToplevel *toplevel, doubl
             0.12f * opacity,
             opacity,
         };
-        wlr_scene_node_set_position(&toplevel->anim_fallback_rect->node, fx, fy);
-        wlr_scene_rect_set_size(toplevel->anim_fallback_rect, fw, fh);
-        wlr_scene_rect_set_color(toplevel->anim_fallback_rect, col);
+        wlr_scene_node_set_position(&fallback_rect->node, fx, fy);
+        wlr_scene_rect_set_size(fallback_rect, fw, fh);
+        wlr_scene_rect_set_color(fallback_rect, col);
         return;
     }
 
-    if (toplevel->anim_effect_mode == AGILDO_SHELL_V1_MINIMIZE_EFFECT_SQUASH) {
-        struct wlr_scene_buffer *buf_node = toplevel->anim_slices[0];
+    if (effect_mode == AGILDO_SHELL_V1_MINIMIZE_EFFECT_SQUASH) {
+        struct wlr_scene_buffer *buf_node = slices[0];
         if (buf_node == NULL) {
             return;
         }
@@ -4379,14 +4648,13 @@ static void apply_toplevel_genie_progress(struct AgildoToplevel *toplevel, doubl
         int sh = (int)round(win_h + (icon_h - win_h) * eased);
         if (sw < 4) sw = 4;
         if (sh < 4) sh = 4;
-        float sq_alpha = 1.0f;
         wlr_scene_node_set_position(&buf_node->node, sx, sy);
         wlr_scene_buffer_set_dest_size(buf_node, sw, sh);
-        wlr_scene_buffer_set_opacity(buf_node, sq_alpha);
+        wlr_scene_buffer_set_opacity(buf_node, 1.0f);
         return;
     }
 
-    if (!toplevel->anim_horizontal) {
+    if (!horizontal) {
         bool toward_bottom = (icon_y + icon_h * 0.5) >= (win_y + win_h * 0.5);
         double cur_top = toward_bottom
             ? win_y + (icon_y - win_y) * slide
@@ -4405,7 +4673,7 @@ static void apply_toplevel_genie_progress(struct AgildoToplevel *toplevel, doubl
         }
 
         for (int i = 0; i < AGILDO_GENIE_SLICES; ++i) {
-            struct wlr_scene_buffer *slice = toplevel->anim_slices[i];
+            struct wlr_scene_buffer *slice = slices[i];
             if (slice == NULL) {
                 continue;
             }
@@ -4458,7 +4726,7 @@ static void apply_toplevel_genie_progress(struct AgildoToplevel *toplevel, doubl
         }
 
         for (int i = 0; i < AGILDO_GENIE_SLICES; ++i) {
-            struct wlr_scene_buffer *slice = toplevel->anim_slices[i];
+            struct wlr_scene_buffer *slice = slices[i];
             if (slice == NULL) {
                 continue;
             }
@@ -4495,6 +4763,42 @@ static void apply_toplevel_genie_progress(struct AgildoToplevel *toplevel, doubl
     }
 }
 
+static void apply_toplevel_genie_progress(struct AgildoToplevel *toplevel, double progress) {
+    if (toplevel == NULL) {
+        return;
+    }
+    apply_genie_tree_progress(
+        toplevel->anim_kind,
+        toplevel->anim_effect_mode,
+        toplevel->anim_horizontal,
+        &toplevel->anim_win_box,
+        &toplevel->anim_icon_box,
+        toplevel->anim_tree,
+        toplevel->anim_fallback_rect,
+        toplevel->anim_slices,
+        progress,
+        &toplevel->anim_last_progress
+    );
+}
+
+static void apply_xwayland_genie_progress(struct AgildoXwaylandView *view, double progress) {
+    if (view == NULL) {
+        return;
+    }
+    apply_genie_tree_progress(
+        view->anim_kind,
+        view->anim_effect_mode,
+        view->anim_horizontal,
+        &view->anim_win_box,
+        &view->anim_icon_box,
+        view->anim_tree,
+        view->anim_fallback_rect,
+        view->anim_slices,
+        progress,
+        &view->anim_last_progress
+    );
+}
+
 static void schedule_output_frames(struct AgildoServer *server) {
     if (server == NULL || server->destroying) {
         return;
@@ -4507,17 +4811,20 @@ static void schedule_output_frames(struct AgildoServer *server) {
     }
 }
 
-static struct wlr_box get_minimize_target_box(struct AgildoToplevel *toplevel) {
-    if (toplevel->has_minimize_target &&
-        toplevel->minimize_target.width > 0 &&
-        toplevel->minimize_target.height > 0) {
-        return toplevel->minimize_target;
+static struct wlr_box compute_fallback_minimize_target_box(
+    struct AgildoServer *server,
+    struct AgildoOutput *output,
+    bool has_target,
+    struct wlr_box target
+) {
+    if (has_target && target.width > 0 && target.height > 0) {
+        return target;
     }
 
-    if (toplevel->server->dock_geom.valid &&
-        toplevel->server->dock_geom.layout_box.width > 0 &&
-        toplevel->server->dock_geom.layout_box.height > 0) {
-        const struct wlr_box *d = &toplevel->server->dock_geom.layout_box;
+    if (server != NULL && server->dock_geom.valid &&
+        server->dock_geom.layout_box.width > 0 &&
+        server->dock_geom.layout_box.height > 0) {
+        const struct wlr_box *d = &server->dock_geom.layout_box;
         return (struct wlr_box){
             .x = d->x + d->width / 2 - 24,
             .y = d->y + d->height / 2 - 24,
@@ -4527,7 +4834,6 @@ static struct wlr_box get_minimize_target_box(struct AgildoToplevel *toplevel) {
     }
 
     struct wlr_box full = {0, 0, 1280, 720};
-    struct AgildoOutput *output = get_toplevel_output(toplevel);
     if (output != NULL) {
         get_output_full_box(output, &full);
     }
@@ -4537,6 +4843,24 @@ static struct wlr_box get_minimize_target_box(struct AgildoToplevel *toplevel) {
         .width = 48,
         .height = 48,
     };
+}
+
+static struct wlr_box get_minimize_target_box(struct AgildoToplevel *toplevel) {
+    return compute_fallback_minimize_target_box(
+        toplevel->server,
+        get_toplevel_output(toplevel),
+        toplevel->has_minimize_target,
+        toplevel->minimize_target
+    );
+}
+
+static struct wlr_box get_xwayland_minimize_target_box(struct AgildoXwaylandView *view) {
+    return compute_fallback_minimize_target_box(
+        view->server,
+        get_xwayland_output(view),
+        view->has_minimize_target,
+        view->minimize_target
+    );
 }
 
 static uint64_t monotonic_ms_now(void) {
@@ -4789,20 +5113,23 @@ static bool has_agildo_shell_v2_client(struct AgildoServer *server) {
     return false;
 }
 
-static void send_toplevel_thumbnail_to_resource(
-    struct AgildoToplevel *toplevel,
+static void send_thumbnail_fd_to_resource(
+    uint32_t id,
+    const char *app_id,
+    const char *title,
+    const uint8_t *pixels,
+    uint32_t width,
+    uint32_t height,
+    uint32_t stride,
     struct wl_resource *resource
 ) {
-    if (toplevel == NULL || resource == NULL ||
+    if (resource == NULL ||
         wl_resource_get_version(resource) < 2 ||
-        toplevel->thumb_pixels == NULL ||
-        toplevel->thumb_width == 0 ||
-        toplevel->thumb_height == 0 ||
-        toplevel->thumb_stride == 0) {
+        pixels == NULL || width == 0 || height == 0 || stride == 0) {
         return;
     }
 
-    size_t byte_size = (size_t)toplevel->thumb_stride * (size_t)toplevel->thumb_height;
+    size_t byte_size = (size_t)stride * (size_t)height;
     int fd = memfd_create("agildo-thumb", MFD_CLOEXEC);
     if (fd < 0) {
         return;
@@ -4817,23 +5144,59 @@ static void send_toplevel_thumbnail_to_resource(
         close(fd);
         return;
     }
-    memcpy(mapped, toplevel->thumb_pixels, byte_size);
+    memcpy(mapped, pixels, byte_size);
     munmap(mapped, byte_size);
 
-    const char *app_id = toplevel->xdg_toplevel->app_id ? toplevel->xdg_toplevel->app_id : "";
-    const char *title = toplevel->xdg_toplevel->title ? toplevel->xdg_toplevel->title : "";
     agildo_shell_v1_send_toplevel_thumbnail_frame(
         resource,
-        toplevel->id,
-        app_id,
-        title,
+        id,
+        app_id ? app_id : "",
+        title ? title : "",
         fd,
         DRM_FORMAT_ARGB8888,
-        toplevel->thumb_width,
-        toplevel->thumb_height,
-        toplevel->thumb_stride
+        width,
+        height,
+        stride
     );
     close(fd);
+}
+
+static void send_toplevel_thumbnail_to_resource(
+    struct AgildoToplevel *toplevel,
+    struct wl_resource *resource
+) {
+    if (toplevel == NULL || toplevel->xdg_toplevel == NULL) {
+        return;
+    }
+    send_thumbnail_fd_to_resource(
+        toplevel->id,
+        toplevel->xdg_toplevel->app_id ? toplevel->xdg_toplevel->app_id : "",
+        toplevel->xdg_toplevel->title ? toplevel->xdg_toplevel->title : "",
+        toplevel->thumb_pixels,
+        toplevel->thumb_width,
+        toplevel->thumb_height,
+        toplevel->thumb_stride,
+        resource
+    );
+}
+
+static void send_xwayland_thumbnail_to_resource(
+    struct AgildoXwaylandView *view,
+    struct wl_resource *resource
+) {
+    if (view == NULL || view->xsurface == NULL) {
+        return;
+    }
+    send_thumbnail_fd_to_resource(
+        view->id,
+        xwayland_effective_app_id(view->xsurface),
+        view->xsurface->title ? view->xsurface->title : "",
+        view->thumb_pixels,
+        view->thumb_width,
+        view->thumb_height,
+        view->thumb_stride,
+        resource
+    );
 }
 
 static void broadcast_toplevel_thumbnail(struct AgildoToplevel *toplevel) {
@@ -4849,40 +5212,45 @@ static void broadcast_toplevel_thumbnail(struct AgildoToplevel *toplevel) {
     }
 }
 
-static void capture_and_broadcast_toplevel_thumbnail(
-    struct AgildoToplevel *toplevel,
-    bool force
+static void broadcast_xwayland_thumbnail(struct AgildoXwaylandView *view) {
+    if (view == NULL || view->server == NULL || view->server->destroying ||
+        view->thumb_pixels == NULL) {
+        return;
+    }
+    struct AgildoShellClient *client = NULL;
+    wl_list_for_each(client, &view->server->agildo_shell_resources, link) {
+        if (wl_resource_get_version(client->resource) >= 2) {
+            send_xwayland_thumbnail_to_resource(view, client->resource);
+        }
+    }
+}
+
+static bool encode_snapshot_to_thumbnail_pixels(
+    struct AgildoServer *server,
+    struct AgildoToplevelSnapshot *snap,
+    uint8_t **pixels_io,
+    uint32_t *w_io,
+    uint32_t *h_io,
+    uint32_t *stride_io
 ) {
-    if (toplevel == NULL || toplevel->server == NULL ||
-        toplevel->server->destroying || !toplevel->mapped) {
-        return;
+    if (server == NULL || server->renderer == NULL || snap == NULL ||
+        snap->buffer == NULL || pixels_io == NULL || w_io == NULL ||
+        h_io == NULL || stride_io == NULL) {
+        return false;
     }
 
-    uint64_t now_ms = monotonic_ms_now();
-    if (!force && toplevel->last_thumb_capture_ms > 0 &&
-        (now_ms - toplevel->last_thumb_capture_ms) < 350ULL) {
-        return;
-    }
-
-    struct AgildoToplevelSnapshot snap = {0};
-    if (!capture_toplevel_snapshot(toplevel, 480, &snap) || snap.buffer == NULL) {
-        return;
-    }
-
-    struct wlr_texture *tex =
-        wlr_texture_from_buffer(toplevel->server->renderer, snap.buffer);
+    struct wlr_texture *tex = wlr_texture_from_buffer(server->renderer, snap->buffer);
     if (tex == NULL || tex->width == 0 || tex->height == 0) {
         if (tex != NULL) {
             wlr_texture_destroy(tex);
         }
-        wlr_buffer_unlock(snap.buffer);
-        return;
+        return false;
     }
 
-    int src_x = (int)floor(snap.src_box.x);
-    int src_y = (int)floor(snap.src_box.y);
-    int src_w = (int)round(snap.src_box.width);
-    int src_h = (int)round(snap.src_box.height);
+    int src_x = (int)floor(snap->src_box.x);
+    int src_y = (int)floor(snap->src_box.y);
+    int src_w = (int)round(snap->src_box.width);
+    int src_h = (int)round(snap->src_box.height);
     if (src_x < 0) src_x = 0;
     if (src_y < 0) src_y = 0;
     if (src_x >= (int)tex->width) src_x = 0;
@@ -4896,16 +5264,14 @@ static void capture_and_broadcast_toplevel_thumbnail(
 
     if (src_w <= 0 || src_h <= 0) {
         wlr_texture_destroy(tex);
-        wlr_buffer_unlock(snap.buffer);
-        return;
+        return false;
     }
 
     size_t src_stride = (size_t)src_w * 4u;
     uint8_t *src_pixels = malloc(src_stride * (size_t)src_h);
     if (src_pixels == NULL) {
         wlr_texture_destroy(tex);
-        wlr_buffer_unlock(snap.buffer);
-        return;
+        return false;
     }
 
     bool swap_rb = false;
@@ -4929,13 +5295,11 @@ static void capture_and_broadcast_toplevel_thumbnail(
         if (!wlr_texture_read_pixels(tex, &opts_abgr)) {
             free(src_pixels);
             wlr_texture_destroy(tex);
-            wlr_buffer_unlock(snap.buffer);
-            return;
+            return false;
         }
         swap_rb = true;
     }
     wlr_texture_destroy(tex);
-    wlr_buffer_unlock(snap.buffer);
 
     const int max_w = 240;
     const int max_h = 150;
@@ -4953,21 +5317,21 @@ static void capture_and_broadcast_toplevel_thumbnail(
 
     uint32_t dst_stride = (uint32_t)dst_w * 4u;
     size_t dst_bytes = (size_t)dst_stride * (size_t)dst_h;
-    if (toplevel->thumb_pixels == NULL ||
-        toplevel->thumb_width != (uint32_t)dst_w ||
-        toplevel->thumb_height != (uint32_t)dst_h) {
-        uint8_t *resized = realloc(toplevel->thumb_pixels, dst_bytes);
+    if (*pixels_io == NULL ||
+        *w_io != (uint32_t)dst_w ||
+        *h_io != (uint32_t)dst_h) {
+        uint8_t *resized = realloc(*pixels_io, dst_bytes);
         if (resized == NULL) {
             free(src_pixels);
-            return;
+            return false;
         }
-        toplevel->thumb_pixels = resized;
-        toplevel->thumb_width = (uint32_t)dst_w;
-        toplevel->thumb_height = (uint32_t)dst_h;
-        toplevel->thumb_stride = dst_stride;
+        *pixels_io = resized;
+        *w_io = (uint32_t)dst_w;
+        *h_io = (uint32_t)dst_h;
+        *stride_io = dst_stride;
     }
 
-    bool force_opaque = snap.is_opaque;
+    bool force_opaque = snap->is_opaque;
 
     for (int dy = 0; dy < dst_h; ++dy) {
         int sy0 = (dy * src_h) / dst_h;
@@ -4975,7 +5339,7 @@ static void capture_and_broadcast_toplevel_thumbnail(
         if (sy1 <= sy0) sy1 = sy0 + 1;
         if (sy1 > src_h) sy1 = src_h;
 
-        uint8_t *dst_row = toplevel->thumb_pixels + (size_t)dy * dst_stride;
+        uint8_t *dst_row = *pixels_io + (size_t)dy * dst_stride;
         for (int dx = 0; dx < dst_w; ++dx) {
             int sx0 = (dx * src_w) / dst_w;
             int sx1 = ((dx + 1) * src_w) / dst_w;
@@ -5024,17 +5388,99 @@ static void capture_and_broadcast_toplevel_thumbnail(
     }
 
     free(src_pixels);
-    toplevel->last_thumb_capture_ms = now_ms;
+    return true;
+}
 
+static void capture_and_broadcast_toplevel_thumbnail(
+    struct AgildoToplevel *toplevel,
+    bool force
+) {
+    if (toplevel == NULL || toplevel->server == NULL ||
+        toplevel->server->destroying || !toplevel->mapped) {
+        return;
+    }
+
+    uint64_t now_ms = monotonic_ms_now();
+    if (!force && toplevel->last_thumb_capture_ms > 0 &&
+        (now_ms - toplevel->last_thumb_capture_ms) < 350ULL) {
+        return;
+    }
+
+    struct AgildoToplevelSnapshot snap = {0};
+    if (!capture_toplevel_snapshot(toplevel, 480, &snap) || snap.buffer == NULL) {
+        return;
+    }
+
+    bool ok = encode_snapshot_to_thumbnail_pixels(
+        toplevel->server,
+        &snap,
+        &toplevel->thumb_pixels,
+        &toplevel->thumb_width,
+        &toplevel->thumb_height,
+        &toplevel->thumb_stride
+    );
+    wlr_buffer_unlock(snap.buffer);
+    if (!ok) {
+        return;
+    }
+
+    toplevel->last_thumb_capture_ms = now_ms;
     wlr_log(
         WLR_DEBUG,
         "[agildo:thumb] id=%u size=%dx%d force=%d",
         toplevel->id,
-        dst_w,
-        dst_h,
+        (int)toplevel->thumb_width,
+        (int)toplevel->thumb_height,
         force ? 1 : 0
     );
     broadcast_toplevel_thumbnail(toplevel);
+}
+
+static void capture_and_broadcast_xwayland_thumbnail(
+    struct AgildoXwaylandView *view,
+    bool force
+) {
+    if (view == NULL || view->server == NULL ||
+        view->server->destroying || !view->mapped || view->override_redirect) {
+        return;
+    }
+
+    uint64_t now_ms = monotonic_ms_now();
+    uint64_t interval_ms = view->minimized ? 350ULL : 1200ULL;
+    if (!force && view->last_thumb_capture_ms > 0 &&
+        (now_ms - view->last_thumb_capture_ms) < interval_ms) {
+        return;
+    }
+
+    struct AgildoToplevelSnapshot snap = {0};
+    if (!capture_xwayland_snapshot(view, 480, &snap) || snap.buffer == NULL) {
+        return;
+    }
+
+    bool ok = encode_snapshot_to_thumbnail_pixels(
+        view->server,
+        &snap,
+        &view->thumb_pixels,
+        &view->thumb_width,
+        &view->thumb_height,
+        &view->thumb_stride
+    );
+    wlr_buffer_unlock(snap.buffer);
+    if (!ok) {
+        return;
+    }
+
+    view->last_thumb_capture_ms = now_ms;
+    wlr_log(
+        WLR_DEBUG,
+        "[agildo:xw_thumb] id=%u size=%dx%d force=%d minimized=%d",
+        view->id,
+        (int)view->thumb_width,
+        (int)view->thumb_height,
+        force ? 1 : 0,
+        view->minimized ? 1 : 0
+    );
+    broadcast_xwayland_thumbnail(view);
 }
 
 static void set_toplevel_minimized(struct AgildoToplevel *toplevel, bool minimize) {
@@ -5121,11 +5567,7 @@ static void set_toplevel_minimized(struct AgildoToplevel *toplevel, bool minimiz
             wlr_xdg_toplevel_set_activated(toplevel->xdg_toplevel, false);
             server->focused_toplevel = NULL;
             if (!server->destroying && server->focused_layer == NULL) {
-                wlr_seat_keyboard_clear_focus(server->seat);
-                struct AgildoToplevel *next = find_next_visible_toplevel(server, toplevel);
-                if (next != NULL) {
-                    focus_toplevel(next);
-                }
+                focus_next_visible_fallback(server, toplevel, NULL);
             }
         }
         wlr_log(
@@ -7739,6 +8181,66 @@ static bool tick_toplevel_animations(
         }
     }
 
+    struct AgildoXwaylandView *xw_anim = NULL;
+    struct AgildoXwaylandView *xw_tmp = NULL;
+    wl_list_for_each_safe(xw_anim, xw_tmp, &server->xwayland_views, link) {
+        if (xw_anim->anim_kind == AGILDO_ANIM_NONE) {
+            continue;
+        }
+
+        if (!xw_anim->anim_clock_started) {
+            xw_anim->anim_start = *now;
+            xw_anim->anim_clock_started = true;
+            double first_t = xw_anim->anim_start_progress;
+            if (first_t < 0.03) {
+                first_t = 0.03;
+            }
+            apply_xwayland_genie_progress(xw_anim, first_t);
+            any_active = true;
+            continue;
+        }
+
+        double elapsed_ms =
+            (double)(now->tv_sec - xw_anim->anim_start.tv_sec) * 1000.0 +
+            (double)(now->tv_nsec - xw_anim->anim_start.tv_nsec) / 1000000.0;
+        int duration = xw_anim->anim_duration_ms > 0 ? xw_anim->anim_duration_ms : 300;
+        double span = 1.0 - xw_anim->anim_start_progress;
+        if (span < 0.01) {
+            span = 0.01;
+        }
+        double rem_duration = (double)duration * span;
+        double t = xw_anim->anim_start_progress + span * (elapsed_ms / rem_duration);
+
+        if (t >= 1.0) {
+            enum AgildoAnimKind finished_kind = xw_anim->anim_kind;
+            cancel_xwayland_animation(xw_anim);
+            if (xw_anim->scene_tree != NULL) {
+                if (finished_kind == AGILDO_ANIM_MINIMIZING) {
+                    wlr_scene_node_set_enabled(&xw_anim->scene_tree->node, false);
+                } else {
+                    if (!xw_anim->maximized && !xw_anim->fullscreen) {
+                        wlr_scene_node_set_position(
+                            &xw_anim->scene_tree->node,
+                            xw_anim->anim_restore_x,
+                            xw_anim->anim_restore_y
+                        );
+                    }
+                    wlr_scene_node_set_enabled(&xw_anim->scene_tree->node, true);
+                    wlr_scene_node_raise_to_top(&xw_anim->scene_tree->node);
+                }
+            }
+            wlr_log(
+                WLR_DEBUG,
+                "[agildo:xw_anim] id=%u type=%s done",
+                xw_anim->id,
+                finished_kind == AGILDO_ANIM_MINIMIZING ? "minimize" : "restore"
+            );
+        } else {
+            apply_xwayland_genie_progress(xw_anim, t);
+            any_active = true;
+        }
+    }
+
     struct AgildoOpenAnim *oanim = NULL;
     struct AgildoOpenAnim *otmp = NULL;
     wl_list_for_each_safe(oanim, otmp, &server->open_anims, link) {
@@ -8124,6 +8626,23 @@ static void output_frame(struct wl_listener *listener, void *data) {
                 );
             }
         }
+
+        struct AgildoXwaylandView *min_xv = NULL;
+        wl_list_for_each(min_xv, &output->server->xwayland_views, link) {
+            if (min_xv->mapped && min_xv->minimized && !min_xv->override_redirect &&
+                min_xv->anim_kind == AGILDO_ANIM_NONE &&
+                min_xv->xsurface != NULL && min_xv->xsurface->surface != NULL &&
+                get_xwayland_output(min_xv) == output &&
+                (min_xv->last_min_frame_done_ms == 0 ||
+                 (now_ms - min_xv->last_min_frame_done_ms) >= 350ULL)) {
+                min_xv->last_min_frame_done_ms = now_ms;
+                wlr_surface_for_each_surface(
+                    min_xv->xsurface->surface,
+                    send_surface_frame_done_cb,
+                    &fctx
+                );
+            }
+        }
     }
 
     if (animating) {
@@ -8389,20 +8908,27 @@ static void foreign_handle_request_activate(struct wl_listener *listener, void *
     }
 }
 
-static void foreign_handle_set_rectangle(struct wl_listener *listener, void *data) {
-    struct AgildoToplevel *toplevel =
-        wl_container_of(listener, toplevel, foreign_set_rectangle);
-    struct wlr_foreign_toplevel_handle_v1_set_rectangle_event *event = data;
-
-    if (event->width <= 0 || event->height <= 0) {
-        toplevel->has_minimize_target = false;
-        toplevel->minimize_target_local = (struct wlr_box){0};
-        toplevel->minimize_target = (struct wlr_box){0};
-        wlr_log(WLR_DEBUG, "[agildo:foreign] set_rectangle id=%u cleared", toplevel->id);
-        return;
+static bool apply_foreign_set_rectangle_event(
+    uint32_t id,
+    const struct wlr_foreign_toplevel_handle_v1_set_rectangle_event *event,
+    bool *out_has_target,
+    struct wlr_box *out_local,
+    struct wlr_box *out_layout
+) {
+    if (event == NULL || out_has_target == NULL ||
+        out_local == NULL || out_layout == NULL) {
+        return false;
     }
 
-    toplevel->minimize_target_local = (struct wlr_box){
+    if (event->width <= 0 || event->height <= 0) {
+        *out_has_target = false;
+        *out_local = (struct wlr_box){0};
+        *out_layout = (struct wlr_box){0};
+        wlr_log(WLR_DEBUG, "[agildo:foreign] set_rectangle id=%u cleared", id);
+        return false;
+    }
+
+    *out_local = (struct wlr_box){
         .x = event->x,
         .y = event->y,
         .width = event->width,
@@ -8435,18 +8961,18 @@ static void foreign_handle_set_rectangle(struct wl_listener *listener, void *dat
         }
     }
 
-    toplevel->minimize_target = (struct wlr_box){
+    *out_layout = (struct wlr_box){
         .x = layout_x,
         .y = layout_y,
         .width = event->width,
         .height = event->height,
     };
-    toplevel->has_minimize_target = true;
+    *out_has_target = true;
 
     wlr_log(
         WLR_DEBUG,
         "[agildo:foreign] set_rectangle id=%u rect=(%d,%d %dx%d) layout=(%d,%d %dx%d)",
-        toplevel->id,
+        id,
         event->x,
         event->y,
         event->width,
@@ -8455,6 +8981,20 @@ static void foreign_handle_set_rectangle(struct wl_listener *listener, void *dat
         layout_y,
         event->width,
         event->height
+    );
+    return true;
+}
+
+static void foreign_handle_set_rectangle(struct wl_listener *listener, void *data) {
+    struct AgildoToplevel *toplevel =
+        wl_container_of(listener, toplevel, foreign_set_rectangle);
+    struct wlr_foreign_toplevel_handle_v1_set_rectangle_event *event = data;
+    apply_foreign_set_rectangle_event(
+        toplevel->id,
+        event,
+        &toplevel->has_minimize_target,
+        &toplevel->minimize_target_local,
+        &toplevel->minimize_target
     );
 }
 
@@ -12100,8 +12640,14 @@ static void agildo_shell_bind(
     if (version >= 2) {
         struct AgildoToplevel *t = NULL;
         wl_list_for_each(t, &server->toplevels, link) {
-            if (t->mapped && t->minimized && t->thumb_pixels != NULL) {
+            if (t->mapped && t->thumb_pixels != NULL) {
                 send_toplevel_thumbnail_to_resource(t, resource);
+            }
+        }
+        struct AgildoXwaylandView *xv = NULL;
+        wl_list_for_each(xv, &server->xwayland_views, link) {
+            if (xv->mapped && !xv->override_redirect && xv->thumb_pixels != NULL) {
+                send_xwayland_thumbnail_to_resource(xv, resource);
             }
         }
     }
@@ -12497,14 +13043,94 @@ static void xw_foreign_handle_request_close(struct wl_listener *listener, void *
     }
 }
 
+static const char *xwayland_effective_app_id(const struct wlr_xwayland_surface *xs) {
+    if (xs == NULL) {
+        return "";
+    }
+    if (xs->class != NULL && xs->class[0] != '\0') {
+        return xs->class;
+    }
+    if (xs->instance != NULL && xs->instance[0] != '\0') {
+        return xs->instance;
+    }
+    return "";
+}
+
+static bool xwayland_should_skip_taskbar(const struct AgildoXwaylandView *view) {
+    if (view == NULL || view->xsurface == NULL) {
+        return true;
+    }
+    const struct wlr_xwayland_surface *xs = view->xsurface;
+    if (view->override_redirect || xs->override_redirect || xs->skip_taskbar) {
+        return true;
+    }
+    if (xs->width <= 2 && xs->height <= 2) {
+        return true;
+    }
+    if (wlr_xwayland_surface_has_window_type(xs, WLR_XWAYLAND_NET_WM_WINDOW_TYPE_DESKTOP) ||
+        wlr_xwayland_surface_has_window_type(xs, WLR_XWAYLAND_NET_WM_WINDOW_TYPE_DOCK) ||
+        wlr_xwayland_surface_has_window_type(xs, WLR_XWAYLAND_NET_WM_WINDOW_TYPE_TOOLBAR) ||
+        wlr_xwayland_surface_has_window_type(xs, WLR_XWAYLAND_NET_WM_WINDOW_TYPE_MENU) ||
+        wlr_xwayland_surface_has_window_type(xs, WLR_XWAYLAND_NET_WM_WINDOW_TYPE_SPLASH) ||
+        wlr_xwayland_surface_has_window_type(xs, WLR_XWAYLAND_NET_WM_WINDOW_TYPE_DROPDOWN_MENU) ||
+        wlr_xwayland_surface_has_window_type(xs, WLR_XWAYLAND_NET_WM_WINDOW_TYPE_POPUP_MENU) ||
+        wlr_xwayland_surface_has_window_type(xs, WLR_XWAYLAND_NET_WM_WINDOW_TYPE_TOOLTIP) ||
+        wlr_xwayland_surface_has_window_type(xs, WLR_XWAYLAND_NET_WM_WINDOW_TYPE_NOTIFICATION) ||
+        wlr_xwayland_surface_has_window_type(xs, WLR_XWAYLAND_NET_WM_WINDOW_TYPE_COMBO) ||
+        wlr_xwayland_surface_has_window_type(xs, WLR_XWAYLAND_NET_WM_WINDOW_TYPE_DND)) {
+        return true;
+    }
+    return false;
+}
+
+static struct AgildoXwaylandView *find_xwayland_view_by_surface(
+    struct AgildoServer *server,
+    struct wlr_xwayland_surface *xs
+) {
+    if (server == NULL || xs == NULL) {
+        return NULL;
+    }
+    struct AgildoXwaylandView *it = NULL;
+    wl_list_for_each(it, &server->xwayland_views, link) {
+        if (it->xsurface == xs) {
+            return it;
+        }
+    }
+    return NULL;
+}
+
+static void sync_xwayland_foreign_parent(struct AgildoXwaylandView *view) {
+    if (view == NULL || view->server == NULL || view->foreign_handle == NULL ||
+        view->xsurface == NULL) {
+        return;
+    }
+    struct wlr_foreign_toplevel_handle_v1 *parent_handle = NULL;
+    if (view->xsurface->parent != NULL) {
+        struct AgildoXwaylandView *pview =
+            find_xwayland_view_by_surface(view->server, view->xsurface->parent);
+        if (pview != NULL && pview != view) {
+            parent_handle = pview->foreign_handle;
+        }
+    }
+    wlr_foreign_toplevel_handle_v1_set_parent(view->foreign_handle, parent_handle);
+}
+
 static void xw_foreign_handle_set_rectangle(struct wl_listener *listener, void *data) {
-    (void)listener;
-    (void)data;
+    struct AgildoXwaylandView *view =
+        wl_container_of(listener, view, foreign_set_rectangle);
+    struct wlr_foreign_toplevel_handle_v1_set_rectangle_event *event = data;
+    apply_foreign_set_rectangle_event(
+        view->id,
+        event,
+        &view->has_minimize_target,
+        &view->minimize_target_local,
+        &view->minimize_target
+    );
 }
 
 static void create_xwayland_foreign_handle(struct AgildoXwaylandView *view) {
     if (view == NULL || view->server == NULL || view->xsurface == NULL ||
-        view->override_redirect || view->xsurface->skip_taskbar ||
+        xwayland_should_skip_taskbar(view) ||
         view->foreign_handle != NULL || view->server->foreign_toplevel_manager == NULL) {
         return;
     }
@@ -12517,8 +13143,8 @@ static void create_xwayland_foreign_handle(struct AgildoXwaylandView *view) {
     if (view->xsurface->title != NULL) {
         wlr_foreign_toplevel_handle_v1_set_title(handle, view->xsurface->title);
     }
-    const char *app_id = view->xsurface->class ? view->xsurface->class : view->xsurface->instance;
-    if (app_id != NULL) {
+    const char *app_id = xwayland_effective_app_id(view->xsurface);
+    if (app_id[0] != '\0') {
         wlr_foreign_toplevel_handle_v1_set_app_id(handle, app_id);
     }
     wlr_foreign_toplevel_handle_v1_set_maximized(handle, view->maximized);
@@ -12551,6 +13177,15 @@ static void create_xwayland_foreign_handle(struct AgildoXwaylandView *view) {
 
     view->foreign_set_rectangle.notify = xw_foreign_handle_set_rectangle;
     wl_signal_add(&handle->events.set_rectangle, &view->foreign_set_rectangle);
+
+    sync_xwayland_foreign_parent(view);
+    struct AgildoXwaylandView *child = NULL;
+    wl_list_for_each(child, &view->server->xwayland_views, link) {
+        if (child != view && child->foreign_handle != NULL &&
+            child->xsurface != NULL && child->xsurface->parent == view->xsurface) {
+            wlr_foreign_toplevel_handle_v1_set_parent(child->foreign_handle, handle);
+        }
+    }
 }
 
 static void destroy_xwayland_foreign_handle(struct AgildoXwaylandView *view) {
@@ -12558,6 +13193,15 @@ static void destroy_xwayland_foreign_handle(struct AgildoXwaylandView *view) {
         return;
     }
     struct wlr_foreign_toplevel_handle_v1 *handle = view->foreign_handle;
+    if (view->server != NULL && view->xsurface != NULL) {
+        struct AgildoXwaylandView *child = NULL;
+        wl_list_for_each(child, &view->server->xwayland_views, link) {
+            if (child != view && child->foreign_handle != NULL &&
+                child->xsurface != NULL && child->xsurface->parent == view->xsurface) {
+                wlr_foreign_toplevel_handle_v1_set_parent(child->foreign_handle, NULL);
+            }
+        }
+    }
     view->foreign_handle = NULL;
     view->foreign_output = NULL;
 
@@ -12569,6 +13213,19 @@ static void destroy_xwayland_foreign_handle(struct AgildoXwaylandView *view) {
     wl_list_remove(&view->foreign_set_rectangle.link);
 
     wlr_foreign_toplevel_handle_v1_destroy(handle);
+}
+
+static void sync_xwayland_foreign_handle(struct AgildoXwaylandView *view) {
+    if (view == NULL || view->server == NULL || view->server->destroying) {
+        return;
+    }
+    if (!view->mapped || xwayland_should_skip_taskbar(view)) {
+        destroy_xwayland_foreign_handle(view);
+    } else if (view->foreign_handle == NULL) {
+        create_xwayland_foreign_handle(view);
+    } else {
+        sync_xwayland_foreign_parent(view);
+    }
 }
 
 static void focus_xwayland_view(struct AgildoXwaylandView *view) {
@@ -12611,8 +13268,12 @@ static void focus_xwayland_view(struct AgildoXwaylandView *view) {
 
     server->focused_xwayland = view;
     sync_fullscreen_tree_stacking(server);
-    if (view->scene_tree != NULL) {
+    if (view->scene_tree != NULL && view->anim_kind != AGILDO_ANIM_RESTORING) {
+        wlr_scene_node_set_enabled(&view->scene_tree->node, true);
         wlr_scene_node_raise_to_top(&view->scene_tree->node);
+    }
+    if (view->anim_tree != NULL) {
+        wlr_scene_node_raise_to_top(&view->anim_tree->node);
     }
     wlr_xwayland_surface_restack(view->xsurface, NULL, XCB_STACK_MODE_ABOVE);
 
@@ -12802,34 +13463,196 @@ static void set_xwayland_fullscreen(struct AgildoXwaylandView *view, bool fullsc
 
 static void set_xwayland_minimized(struct AgildoXwaylandView *view, bool minimize) {
     if (view == NULL || view->server == NULL || view->server->destroying ||
-        view->override_redirect || view->xsurface == NULL || view->scene_tree == NULL) {
+        !view->mapped || view->override_redirect || view->xsurface == NULL ||
+        view->scene_tree == NULL) {
         return;
     }
     if (minimize == view->minimized) {
         return;
     }
     struct AgildoServer *server = view->server;
-    view->minimized = minimize;
-    wlr_xwayland_surface_set_minimized(view->xsurface, minimize);
-    wlr_scene_node_set_enabled(&view->scene_tree->node, !minimize);
-    if (view->foreign_handle != NULL) {
-        wlr_foreign_toplevel_handle_v1_set_minimized(view->foreign_handle, minimize);
+    if (view->open_fade_active) {
+        float full_alpha = 1.0f;
+        wlr_scene_node_for_each_buffer(&view->scene_tree->node, set_tree_opacity_cb, &full_alpha);
+        view->open_fade_active = false;
     }
+
+    struct wlr_surface *root_surface = view->xsurface->surface;
+    int base_w = (root_surface != NULL && root_surface->current.width > 0)
+        ? root_surface->current.width
+        : (view->xsurface->width > 0 ? (int)view->xsurface->width : 100);
+    int base_h = (root_surface != NULL && root_surface->current.height > 0)
+        ? root_surface->current.height
+        : (view->xsurface->height > 0 ? (int)view->xsurface->height : 100);
+    struct wlr_box icon_box = get_xwayland_minimize_target_box(view);
+
+    double start_progress = 0.0;
+    enum AgildoAnimKind prev_kind = view->anim_kind;
+    if (prev_kind != AGILDO_ANIM_NONE) {
+        start_progress = agildo_clamp01(1.0 - view->anim_last_progress);
+    }
+
+    view->minimized = minimize;
+    view->anim_effect_mode = server->minimize_effect;
+    view->anim_duration_ms =
+        (view->anim_effect_mode == AGILDO_SHELL_V1_MINIMIZE_EFFECT_SQUASH) ? 280 : 300;
+    const char *effect_name =
+        (view->anim_effect_mode == AGILDO_SHELL_V1_MINIMIZE_EFFECT_SQUASH)
+        ? "squash"
+        : "magic_lamp";
+    view->anim_horizontal = server->dock_geom.valid &&
+        (server->dock_geom.edge == AGILDO_SHELL_V1_EDGE_LEFT ||
+         server->dock_geom.edge == AGILDO_SHELL_V1_EDGE_RIGHT);
+    const char *app_id = xwayland_effective_app_id(view->xsurface);
+
     if (minimize) {
+        capture_and_broadcast_xwayland_thumbnail(view, true);
+        if (server->grabbed_xwayland == view) {
+            reset_cursor_mode(server);
+        }
+        if (server->active_constraint != NULL && root_surface != NULL &&
+            wlr_surface_get_root_surface(server->active_constraint->surface) == root_surface) {
+            deactivate_pointer_constraint(server);
+        }
+        if (server->active_kb_inhibitor != NULL && root_surface != NULL &&
+            wlr_surface_get_root_surface(server->active_kb_inhibitor->surface) == root_surface) {
+            deactivate_kb_shortcuts_inhibitor(server);
+        }
+        if (prev_kind != AGILDO_ANIM_RESTORING) {
+            view->anim_restore_x = view->scene_tree->node.x;
+            view->anim_restore_y = view->scene_tree->node.y;
+        }
+        view->anim_win_box = (struct wlr_box){
+            .x = view->anim_restore_x,
+            .y = view->anim_restore_y,
+            .width = base_w,
+            .height = base_h,
+        };
+        view->anim_icon_box = icon_box;
+        view->anim_kind = AGILDO_ANIM_MINIMIZING;
+        view->anim_clock_started = false;
+        view->anim_start_progress = start_progress;
+        view->anim_last_progress = start_progress;
+
+        wlr_xwayland_surface_set_minimized(view->xsurface, true);
+        wlr_scene_node_set_enabled(&view->scene_tree->node, false);
+        if (create_xwayland_genie_tree(view)) {
+            apply_xwayland_genie_progress(view, start_progress);
+        } else {
+            cancel_xwayland_animation(view);
+        }
+
+        if (view->foreign_handle != NULL) {
+            wlr_foreign_toplevel_handle_v1_set_minimized(view->foreign_handle, true);
+            wlr_foreign_toplevel_handle_v1_set_activated(view->foreign_handle, false);
+        }
         if (server->focused_xwayland == view) {
             wlr_xwayland_surface_activate(view->xsurface, false);
-            if (view->foreign_handle != NULL) {
-                wlr_foreign_toplevel_handle_v1_set_activated(view->foreign_handle, false);
-            }
             server->focused_xwayland = NULL;
-            focus_next_visible_fallback(server, NULL, view);
+            if (!server->destroying && server->focused_layer == NULL) {
+                focus_next_visible_fallback(server, NULL, view);
+            }
         }
+        wlr_log(
+            WLR_DEBUG,
+            "[agildo:xw_minimize] id=%u app_id='%s' minimized=1 handle_alive=%d",
+            view->id,
+            app_id,
+            view->foreign_handle != NULL ? 1 : 0
+        );
+        wlr_log(
+            WLR_DEBUG,
+            "[agildo:xw_anim] id=%u type=minimize start from=(%d,%d %dx%d) to=(%d,%d %dx%d) duration_ms=%d effect=%s",
+            view->id,
+            view->anim_win_box.x,
+            view->anim_win_box.y,
+            view->anim_win_box.width,
+            view->anim_win_box.height,
+            view->anim_icon_box.x,
+            view->anim_icon_box.y,
+            view->anim_icon_box.width,
+            view->anim_icon_box.height,
+            view->anim_duration_ms,
+            effect_name
+        );
         sync_fullscreen_tree_stacking(server);
         update_dock_occlusion(server);
         broadcast_focused_toplevel(server);
         mark_backdrop_dirty(server);
+        sync_topbar_reveal_state(server);
+        schedule_output_frames(server);
     } else {
+        wlr_xwayland_surface_set_minimized(view->xsurface, false);
+        if (!view->maximized && !view->fullscreen) {
+            int rx = view->anim_restore_x;
+            int ry = view->anim_restore_y;
+            clamp_xwayland_position(view, base_w, base_h, &rx, &ry);
+            view->anim_restore_x = rx;
+            view->anim_restore_y = ry;
+            wlr_scene_node_set_position(&view->scene_tree->node, rx, ry);
+        } else {
+            view->anim_restore_x = view->scene_tree->node.x;
+            view->anim_restore_y = view->scene_tree->node.y;
+        }
+
+        view->anim_win_box = (struct wlr_box){
+            .x = view->anim_restore_x,
+            .y = view->anim_restore_y,
+            .width = base_w,
+            .height = base_h,
+        };
+        view->anim_icon_box = icon_box;
+        view->anim_kind = AGILDO_ANIM_RESTORING;
+        view->anim_clock_started = false;
+        view->anim_start_progress = start_progress;
+        view->anim_last_progress = start_progress;
+
+        wlr_scene_node_set_enabled(&view->scene_tree->node, false);
+        if (create_xwayland_genie_tree(view)) {
+            apply_xwayland_genie_progress(view, start_progress);
+        } else {
+            cancel_xwayland_animation(view);
+            wlr_scene_node_set_enabled(&view->scene_tree->node, true);
+        }
+
+        if (view->foreign_handle != NULL) {
+            wlr_foreign_toplevel_handle_v1_set_minimized(view->foreign_handle, false);
+        }
+        if (server->focused_layer != NULL &&
+            server->focused_layer->layer_surface->current.keyboard_interactive ==
+                ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND) {
+            server->focused_layer = NULL;
+        }
+        wlr_log(
+            WLR_DEBUG,
+            "[agildo:xw_minimize] id=%u app_id='%s' minimized=0 handle_alive=%d",
+            view->id,
+            app_id,
+            view->foreign_handle != NULL ? 1 : 0
+        );
+        wlr_log(
+            WLR_DEBUG,
+            "[agildo:xw_anim] id=%u type=restore start from=(%d,%d %dx%d) to=(%d,%d %dx%d) duration_ms=%d effect=%s",
+            view->id,
+            view->anim_icon_box.x,
+            view->anim_icon_box.y,
+            view->anim_icon_box.width,
+            view->anim_icon_box.height,
+            view->anim_win_box.x,
+            view->anim_win_box.y,
+            view->anim_win_box.width,
+            view->anim_win_box.height,
+            view->anim_duration_ms,
+            effect_name
+        );
         focus_xwayland_view(view);
+        if (view->anim_tree != NULL) {
+            wlr_scene_node_raise_to_top(&view->anim_tree->node);
+        }
+        sync_fullscreen_tree_stacking(server);
+        mark_backdrop_dirty(server);
+        sync_topbar_reveal_state(server);
+        schedule_output_frames(server);
     }
 }
 
@@ -12840,6 +13663,7 @@ static void xwayland_cleanup_unmapped(struct AgildoXwaylandView *view) {
     struct AgildoServer *server = view->server;
     view->mapped = false;
     view->open_fade_active = false;
+    cancel_xwayland_animation(view);
 
     if (server->grabbed_xwayland == view) {
         reset_cursor_mode(server);
@@ -12883,7 +13707,8 @@ static void xwayland_cleanup_unmapped(struct AgildoXwaylandView *view) {
 static void xwayland_map(struct wl_listener *listener, void *data) {
     struct AgildoXwaylandView *view = wl_container_of(listener, view, map);
     (void)data;
-    if (view == NULL || view->server == NULL || view->server->destroying ||
+    if (view == NULL || view->mapped || view->server == NULL ||
+        view->server->destroying ||
         view->xsurface == NULL || view->xsurface->surface == NULL) {
         return;
     }
@@ -12967,8 +13792,17 @@ static void xwayland_map(struct wl_listener *listener, void *data) {
         }
     }
 
-    create_xwayland_foreign_handle(view);
-    focus_xwayland_view(view);
+    sync_xwayland_foreign_handle(view);
+    if (view->scene_tree != NULL) {
+        view->anim_restore_x = view->scene_tree->node.x;
+        view->anim_restore_y = view->scene_tree->node.y;
+        if (view->minimized) {
+            wlr_scene_node_set_enabled(&view->scene_tree->node, false);
+        }
+    }
+    if (!view->minimized) {
+        focus_xwayland_view(view);
+    }
 
     if (!view->fullscreen && !view->minimized) {
         float alpha = 0.0f;
@@ -12976,6 +13810,10 @@ static void xwayland_map(struct wl_listener *listener, void *data) {
         clock_gettime(CLOCK_MONOTONIC, &view->open_fade_start);
         view->open_fade_active = true;
         schedule_output_frames(server);
+    }
+    if (!view->minimized && view->foreign_handle != NULL &&
+        has_agildo_shell_v2_client(server)) {
+        capture_and_broadcast_xwayland_thumbnail(view, true);
     }
 
     wlr_log(
@@ -12997,6 +13835,21 @@ static void xwayland_unmap(struct wl_listener *listener, void *data) {
     xwayland_cleanup_unmapped(view);
 }
 
+static void xwayland_surface_commit(struct wl_listener *listener, void *data) {
+    struct AgildoXwaylandView *view = wl_container_of(listener, view, commit);
+    (void)data;
+    if (view == NULL || view->server == NULL || view->server->destroying ||
+        !view->mapped || view->override_redirect || view->foreign_handle == NULL ||
+        !has_agildo_shell_v2_client(view->server)) {
+        return;
+    }
+    if (view->minimized) {
+        capture_and_broadcast_xwayland_thumbnail(view, false);
+    } else if (!view->fullscreen) {
+        capture_and_broadcast_xwayland_thumbnail(view, view->thumb_pixels == NULL);
+    }
+}
+
 static void xwayland_associate(struct wl_listener *listener, void *data) {
     struct AgildoXwaylandView *view = wl_container_of(listener, view, associate);
     (void)data;
@@ -13008,7 +13861,12 @@ static void xwayland_associate(struct wl_listener *listener, void *data) {
     wl_signal_add(&view->xsurface->surface->events.map, &view->map);
     view->unmap.notify = xwayland_unmap;
     wl_signal_add(&view->xsurface->surface->events.unmap, &view->unmap);
+    view->commit.notify = xwayland_surface_commit;
+    wl_signal_add(&view->xsurface->surface->events.commit, &view->commit);
     view->associated = true;
+    if (view->xsurface->surface->mapped && !view->mapped) {
+        xwayland_map(&view->map, NULL);
+    }
 }
 
 static void xwayland_dissociate(struct wl_listener *listener, void *data) {
@@ -13023,6 +13881,7 @@ static void xwayland_dissociate(struct wl_listener *listener, void *data) {
     if (view->associated) {
         wl_list_remove(&view->map.link);
         wl_list_remove(&view->unmap.link);
+        wl_list_remove(&view->commit.link);
         view->associated = false;
     }
 }
@@ -13035,12 +13894,17 @@ static void xwayland_destroy(struct wl_listener *listener, void *data) {
     }
     if (view->mapped) {
         xwayland_cleanup_unmapped(view);
+    } else {
+        cancel_xwayland_animation(view);
     }
     if (view->associated) {
         wl_list_remove(&view->map.link);
         wl_list_remove(&view->unmap.link);
+        wl_list_remove(&view->commit.link);
         view->associated = false;
     }
+    free(view->thumb_pixels);
+    view->thumb_pixels = NULL;
     if (view->xsurface != NULL) {
         view->xsurface->data = NULL;
     }
@@ -13054,8 +13918,11 @@ static void xwayland_destroy(struct wl_listener *listener, void *data) {
     wl_list_remove(&view->request_fullscreen.link);
     wl_list_remove(&view->request_minimize.link);
     wl_list_remove(&view->request_activate.link);
+    wl_list_remove(&view->request_skip_taskbar.link);
     wl_list_remove(&view->set_title.link);
     wl_list_remove(&view->set_class.link);
+    wl_list_remove(&view->set_parent.link);
+    wl_list_remove(&view->set_window_type.link);
     wl_list_remove(&view->set_override_redirect.link);
     wl_list_remove(&view->set_geometry.link);
     free(view);
@@ -13134,6 +14001,13 @@ static void xwayland_request_minimize(struct wl_listener *listener, void *data) 
     if (view == NULL || ev == NULL) {
         return;
     }
+    if (!view->mapped) {
+        view->minimized = ev->minimize;
+        if (view->xsurface != NULL) {
+            wlr_xwayland_surface_set_minimized(view->xsurface, ev->minimize);
+        }
+        return;
+    }
     set_xwayland_minimized(view, ev->minimize);
 }
 
@@ -13170,13 +14044,40 @@ static void xwayland_set_class(struct wl_listener *listener, void *data) {
     if (view == NULL || view->xsurface == NULL) {
         return;
     }
-    const char *app_id = view->xsurface->class ? view->xsurface->class : view->xsurface->instance;
-    if (view->foreign_handle != NULL && app_id != NULL) {
+    const char *app_id = xwayland_effective_app_id(view->xsurface);
+    if (view->foreign_handle != NULL && app_id[0] != '\0') {
         wlr_foreign_toplevel_handle_v1_set_app_id(view->foreign_handle, app_id);
     }
     if (view->server != NULL && view->server->focused_xwayland == view) {
         broadcast_focused_toplevel(view->server);
     }
+    if (view->mapped && !view->override_redirect && view->thumb_pixels != NULL &&
+        view->server != NULL && has_agildo_shell_v2_client(view->server)) {
+        broadcast_xwayland_thumbnail(view);
+    }
+}
+
+static void xwayland_request_skip_taskbar(struct wl_listener *listener, void *data) {
+    struct AgildoXwaylandView *view =
+        wl_container_of(listener, view, request_skip_taskbar);
+    (void)data;
+    if (view == NULL || view->xsurface == NULL) {
+        return;
+    }
+    wlr_xwayland_surface_set_skip_taskbar(view->xsurface, view->xsurface->skip_taskbar);
+    sync_xwayland_foreign_handle(view);
+}
+
+static void xwayland_set_parent(struct wl_listener *listener, void *data) {
+    struct AgildoXwaylandView *view = wl_container_of(listener, view, set_parent);
+    (void)data;
+    sync_xwayland_foreign_parent(view);
+}
+
+static void xwayland_set_window_type(struct wl_listener *listener, void *data) {
+    struct AgildoXwaylandView *view = wl_container_of(listener, view, set_window_type);
+    (void)data;
+    sync_xwayland_foreign_handle(view);
 }
 
 static void xwayland_set_override_redirect(struct wl_listener *listener, void *data) {
@@ -13195,11 +14096,7 @@ static void xwayland_set_override_redirect(struct wl_listener *listener, void *d
     if (target != NULL && view->scene_tree->node.parent != target) {
         wlr_scene_node_reparent(&view->scene_tree->node, target);
     }
-    if (view->override_redirect) {
-        destroy_xwayland_foreign_handle(view);
-    } else {
-        create_xwayland_foreign_handle(view);
-    }
+    sync_xwayland_foreign_handle(view);
 }
 
 static void xwayland_set_geometry(struct wl_listener *listener, void *data) {
@@ -13263,17 +14160,29 @@ static void server_new_xwayland_surface(struct wl_listener *listener, void *data
     view->request_activate.notify = xwayland_request_activate;
     wl_signal_add(&xsurface->events.request_activate, &view->request_activate);
 
+    view->request_skip_taskbar.notify = xwayland_request_skip_taskbar;
+    wl_signal_add(&xsurface->events.request_skip_taskbar, &view->request_skip_taskbar);
+
     view->set_title.notify = xwayland_set_title;
     wl_signal_add(&xsurface->events.set_title, &view->set_title);
 
     view->set_class.notify = xwayland_set_class;
     wl_signal_add(&xsurface->events.set_class, &view->set_class);
 
+    view->set_parent.notify = xwayland_set_parent;
+    wl_signal_add(&xsurface->events.set_parent, &view->set_parent);
+
+    view->set_window_type.notify = xwayland_set_window_type;
+    wl_signal_add(&xsurface->events.set_window_type, &view->set_window_type);
+
     view->set_override_redirect.notify = xwayland_set_override_redirect;
     wl_signal_add(&xsurface->events.set_override_redirect, &view->set_override_redirect);
 
     view->set_geometry.notify = xwayland_set_geometry;
     wl_signal_add(&xsurface->events.set_geometry, &view->set_geometry);
+    if (xsurface->surface != NULL) {
+        xwayland_associate(&view->associate, NULL);
+    }
 }
 
 static char *dup_or_null(const char *s) {
@@ -13759,6 +14668,10 @@ void agildo_backend_destroy(AgildoBackend *backend) {
     destroy_all_open_anims(server);
     destroy_all_morph_anims(server);
     destroy_all_close_anims(server);
+    struct AgildoXwaylandView *xv_anim_it = NULL;
+    wl_list_for_each(xv_anim_it, &server->xwayland_views, link) {
+        cancel_xwayland_animation(xv_anim_it);
+    }
     destroy_all_blur_surfaces(server);
 
     struct AgildoOutput *out_it = NULL;

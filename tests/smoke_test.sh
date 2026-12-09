@@ -17,8 +17,9 @@ BIN="${ROOT_DIR}/build/agildo-compositor"
 FOREIGN_TEST="${ROOT_DIR}/build/agildo-foreign-test"
 POPUP_TEST="${ROOT_DIR}/build/agildo-popup-test"
 BLUR_TOPBAR_TEST="${ROOT_DIR}/build/agildo-blur-topbar-test"
+XWAYLAND_STEAM_TEST="${ROOT_DIR}/build/agildo-xwayland-steam-test"
 
-if [[ ! -x "$BIN" ]] || [[ ! -x "$FOREIGN_TEST" ]] || [[ ! -x "$POPUP_TEST" ]] || [[ ! -x "$BLUR_TOPBAR_TEST" ]]; then
+if [[ ! -x "$BIN" ]] || [[ ! -x "$FOREIGN_TEST" ]] || [[ ! -x "$POPUP_TEST" ]] || [[ ! -x "$BLUR_TOPBAR_TEST" ]] || [[ ! -x "$XWAYLAND_STEAM_TEST" ]]; then
     echo "ERRO: Binario de teste nao encontrado em ${ROOT_DIR}/build" >&2
     exit 1
 fi
@@ -349,6 +350,15 @@ if [[ "${BLUR_UPDATE_COUNT:-0}" -gt 1 ]]; then
     exit 1
 fi
 echo "[smoke] PASS: Regressao blur UAF, topbar reveal/retract, desmaximizar, escala ao vivo, squash, wallpaper v7 e blur presentation"
+step_pause
+
+# 4a-ter. Teste de regressao XWayland Steam (miniatura ao vivo/minimizada, WM_CHANGE_STATE IconicState, animacao minimize/restore e filtro override_redirect)
+WAYLAND_DISPLAY="$SOCKET_NAME" DISPLAY="$X_DISPLAY" timeout 15s "$XWAYLAND_STEAM_TEST"
+wait_for_log '\[agildo:xw_minimize\] id=[0-9]+ app_id='\''steam'\'' minimized=1' 20
+wait_for_log '\[agildo:xw_thumb\] id=[0-9]+ size=[0-9]+x[0-9]+ force=1' 20
+wait_for_log '\[agildo:xw_anim\] id=[0-9]+ type=minimize done' 30
+wait_for_log '\[agildo:xw_anim\] id=[0-9]+ type=restore done' 30
+echo "[smoke] PASS: XWayland Steam (minimizar/restaurar com animacao, miniatura preservada e popups override_redirect filtrados)"
 step_pause
 
 # 4b. Clique no fundo (desktop ativo) e persistencia de window_positions.json

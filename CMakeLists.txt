@@ -246,3 +246,29 @@ target_link_libraries(agildo-blur-topbar-test
     PRIVATE
         PkgConfig::WAYLAND_CLIENT
 )
+
+add_executable(agildo-xwayland-steam-test
+    tests/xwayland_steam_test.c
+    "${FOREIGN_TOPLEVEL_CLIENT_H}"
+    "${FOREIGN_TOPLEVEL_CLIENT_C}"
+    "${AGILDO_SHELL_CLIENT_H}"
+    "${AGILDO_SHELL_PROTOCOL_C}"
+)
+
+target_include_directories(agildo-xwayland-steam-test
+    PRIVATE
+        ${CMAKE_CURRENT_BINARY_DIR}
+)
+
+target_compile_options(agildo-xwayland-steam-test
+    PRIVATE
+        -Wall
+        -Wextra
+        -Wno-unused-parameter
+)
+
+target_link_libraries(agildo-xwayland-steam-test
+    PRIVATE
+        PkgConfig::WAYLAND_CLIENT
+        PkgConfig::XCB
+)
