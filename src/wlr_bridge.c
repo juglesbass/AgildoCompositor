@@ -25,6 +25,7 @@
 #include <unistd.h>
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
+#include <wlr/backend/headless.h>
 #include <wlr/backend/libinput.h>
 #include <wlr/backend/session.h>
 #include <libinput.h>
@@ -850,6 +851,12 @@ static void destroy_xdg_output_clients_for_output(
     struct AgildoServer *server,
     struct wlr_output *wlr_output
 );
+/*
+ * Semantica de escala XWayland:
+ *   0 (Auto)  -> acompanha a escala do monitor (logical_factor = 1.0).
+ *   50..300   -> escala FISICA real no monitor:
+ *                logical_factor = (scale_percent / 100.0) / output_scale.
+ */
 static float compute_xwayland_visual_scale(
     const struct AgildoServer *server,
     const struct AgildoOutput *output,
@@ -898,6 +905,13 @@ static void xw_x11_to_layout_pos(
     int *out_lx,
     int *out_ly
 );
+static void xw_phys_x11_to_layout_pos(
+    const struct AgildoXwaylandView *view,
+    int x11_x,
+    int x11_y,
+    int *out_lx,
+    int *out_ly
+);
 static void xw_layout_to_x11_pos(
     const struct AgildoXwaylandView *view,
     int lx,
@@ -911,6 +925,23 @@ static void xw_layout_to_x11_size(
     int lh,
     int *out_x11_w,
     int *out_x11_h
+);
+static void compute_xwayland_maximized_x11_rect(
+    struct AgildoXwaylandView *view,
+    struct AgildoOutput *output,
+    const struct wlr_box *work,
+    int *out_x,
+    int *out_y,
+    int *out_w,
+    int *out_h
+);
+static bool clamp_xwayland_position(
+    struct AgildoXwaylandView *view,
+    int win_w,
+    int win_h,
+    int *in_out_x,
+    int *in_out_y,
+    bool strict_inside
 );
 static void apply_xwayland_scene_scale(struct AgildoXwaylandView *view);
 static void xwayland_scale_commit(struct wl_listener *listener, void *data);
@@ -2858,6 +2889,53 @@ static void reposition_visible_toplevels_for_work_area(struct AgildoServer *serv
             if (toplevel->has_pending_fullscreen_restore) {
                 toplevel->pending_fullscreen_restore_box.x = nx;
                 toplevel->pending_fullscreen_restore_box.y = ny;
+            }
+        }
+    }
+
+    struct AgildoXwaylandView *xv = NULL;
+    wl_list_for_each(xv, &server->xwayland_views, link) {
+        if (!xv->mapped || xv->minimized || xv->fullscreen || xv->override_redirect ||
+            xv->scene_tree == NULL || xv->xsurface == NULL) {
+            continue;
+        }
+        struct AgildoOutput *out = get_xwayland_output(xv);
+        struct wlr_box work = {0};
+        if (out == NULL || !get_output_work_area(out, &work, NULL)) {
+            continue;
+        }
+        if (xv->maximized) {
+            int x11_x = 0;
+            int x11_y = 0;
+            int x11_w = 100;
+            int x11_h = 100;
+            compute_xwayland_maximized_x11_rect(xv, out, &work, &x11_x, &x11_y, &x11_w, &x11_h);
+            wlr_scene_node_set_position(&xv->scene_tree->node, work.x, work.y);
+            wlr_xwayland_surface_configure(
+                xv->xsurface,
+                (int16_t)x11_x,
+                (int16_t)x11_y,
+                (uint16_t)x11_w,
+                (uint16_t)x11_h
+            );
+        } else {
+            int lw = 100;
+            int lh = 100;
+            get_xwayland_layout_size(xv, &lw, &lh);
+            int nx = xv->scene_tree->node.x;
+            int ny = xv->scene_tree->node.y;
+            if (clamp_xwayland_position(xv, lw, lh, &nx, &ny, true)) {
+                wlr_scene_node_set_position(&xv->scene_tree->node, nx, ny);
+                int x11_x = nx;
+                int x11_y = ny;
+                xw_layout_to_x11_pos(xv, nx, ny, &x11_x, &x11_y);
+                wlr_xwayland_surface_configure(
+                    xv->xsurface,
+                    (int16_t)x11_x,
+                    (int16_t)x11_y,
+                    xv->xsurface->width,
+                    xv->xsurface->height
+                );
             }
         }
     }
@@ -6609,49 +6687,68 @@ static void begin_interactive_xwayland(
     }
 }
 
-static void clamp_xwayland_position(
+static bool clamp_xwayland_position(
     struct AgildoXwaylandView *view,
     int win_w,
     int win_h,
     int *in_out_x,
-    int *in_out_y
+    int *in_out_y,
+    bool strict_inside
 ) {
     if (view == NULL || view->server == NULL || in_out_x == NULL || in_out_y == NULL ||
         view->fullscreen || view->override_redirect) {
-        return;
+        return false;
     }
     struct AgildoOutput *output = get_xwayland_output(view);
     if (output == NULL) {
-        return;
+        return false;
     }
     struct wlr_box work = {0};
     struct wlr_box full = {0};
     if (!get_output_work_area(output, &work, &full)) {
-        return;
+        return false;
     }
     int w = win_w > 0 ? win_w : 100;
     int h = win_h > 0 ? win_h : 100;
-    int x = *in_out_x;
-    int y = *in_out_y;
+    int orig_x = *in_out_x;
+    int orig_y = *in_out_y;
+    int x = orig_x;
+    int y = orig_y;
     int work_right = work.x + work.width;
     int work_bottom = work.y + work.height;
     int full_bottom = full.y + full.height;
     int full_right = full.x + full.width;
 
-    if (y < work.y) y = work.y;
-    if (work_bottom < full_bottom && h <= work.height && y + h > work_bottom) {
-        y = work_bottom - h;
-    } else if (y > work_bottom - 40) {
-        y = work_bottom - 40;
+    if (strict_inside) {
+        if (w <= work.width) {
+            if (x < work.x) x = work.x;
+            if (x + w > work_right) x = work_right - w;
+        } else {
+            x = work.x;
+        }
+        if (h <= work.height) {
+            if (y < work.y) y = work.y;
+            if (y + h > work_bottom) y = work_bottom - h;
+        } else {
+            y = work.y;
+        }
+    } else {
+        if (y < work.y) y = work.y;
+        if (work_bottom < full_bottom && h <= work.height && y + h > work_bottom) {
+            y = work_bottom - h;
+        } else if (y > work_bottom - 40) {
+            y = work_bottom - 40;
+        }
+        if (work.x > full.x && x < work.x) x = work.x;
+        if (work_right < full_right && w <= work.width && x + w > work_right) {
+            x = work_right - w;
+        }
+        if (x + w < work.x + 60) x = work.x + 60 - w;
+        if (x > work_right - 60) x = work_right - 60;
     }
-    if (work.x > full.x && x < work.x) x = work.x;
-    if (work_right < full_right && w <= work.width && x + w > work_right) {
-        x = work_right - w;
-    }
-    if (x + w < work.x + 60) x = work.x + 60 - w;
-    if (x > work_right - 60) x = work_right - 60;
     *in_out_x = x;
     *in_out_y = y;
+    return x != orig_x || y != orig_y;
 }
 
 static void process_xwayland_move(struct AgildoServer *server) {
@@ -6695,7 +6792,7 @@ static void process_xwayland_move(struct AgildoServer *server) {
             server->grab_y = 18.0;
             int nx0 = (int)(server->cursor->x - server->grab_x);
             int ny0 = (int)(server->cursor->y - server->grab_y);
-            clamp_xwayland_position(view, rw, rh, &nx0, &ny0);
+            clamp_xwayland_position(view, rw, rh, &nx0, &ny0, false);
             wlr_scene_node_set_position(&view->scene_tree->node, nx0, ny0);
             int x11_x0 = nx0;
             int x11_y0 = ny0;
@@ -6728,7 +6825,7 @@ static void process_xwayland_move(struct AgildoServer *server) {
     get_xwayland_layout_size(view, &w, &h);
     int nx = (int)(server->cursor->x - server->grab_x);
     int ny = (int)(server->cursor->y - server->grab_y);
-    clamp_xwayland_position(view, w, h, &nx, &ny);
+    clamp_xwayland_position(view, w, h, &nx, &ny, false);
     server->grab_moved = true;
     wlr_scene_node_set_position(&view->scene_tree->node, nx, ny);
     int x11_x = nx;
@@ -8733,7 +8830,18 @@ static void apply_or_test_output_config(
                 arrange_layers(output);
             }
         }
+        struct AgildoOutput *primary = get_primary_output(server);
+        if (primary != NULL && primary->wlr_output != NULL && primary->wlr_output->scale > 0.0f) {
+            server->output_scale = primary->wlr_output->scale;
+            server->current_scale_percent = clamp_scale_percent_u32(
+                (uint32_t)lroundf(primary->wlr_output->scale * 100.0f)
+            );
+        }
+        reposition_visible_toplevels_for_work_area(server);
+        update_dock_occlusion(server);
         update_output_manager_config(server);
+        update_xwayland_workarea(server);
+        reapply_all_xwayland_scales(server);
     }
 
     if (ok) {
@@ -9421,6 +9529,14 @@ static void server_new_output(struct wl_listener *listener, void *data) {
     struct wlr_output_mode *mode = wlr_output_preferred_mode(wlr_output);
     if (mode != NULL) {
         wlr_output_state_set_mode(&state, mode);
+    } else if (wlr_output_is_headless(wlr_output)) {
+        const char *hs_env = getenv("AGILDO_HEADLESS_SIZE");
+        int hw = 0;
+        int hh = 0;
+        if (hs_env != NULL && sscanf(hs_env, "%dx%d", &hw, &hh) == 2 &&
+            hw >= 320 && hw <= 7680 && hh >= 240 && hh <= 4320) {
+            wlr_output_state_set_custom_mode(&state, hw, hh, 0);
+        }
     }
 
     float target_scale = server->has_saved_scale_percent
@@ -14251,8 +14367,14 @@ static struct AgildoOutput *get_xwayland_output(struct AgildoXwaylandView *view)
         : (view->xsurface != NULL ? view->xsurface->x : 0);
     int vy = view->scene_tree != NULL ? view->scene_tree->node.y
         : (view->xsurface != NULL ? view->xsurface->y : 0);
-    int vw = (view->xsurface != NULL && view->xsurface->width > 0) ? view->xsurface->width : 100;
-    int vh = (view->xsurface != NULL && view->xsurface->height > 0) ? view->xsurface->height : 100;
+    int vw = 100;
+    int vh = 100;
+    if (view->scene_tree != NULL) {
+        get_xwayland_layout_size(view, &vw, &vh);
+    } else if (view->xsurface != NULL) {
+        if (view->xsurface->width > 0) vw = view->xsurface->width;
+        if (view->xsurface->height > 0) vh = view->xsurface->height;
+    }
     double cx = (double)vx + (double)vw * 0.5;
     double cy = (double)vy + (double)vh * 0.5;
 
@@ -14359,6 +14481,12 @@ static void update_xwayland_xresources(struct AgildoServer *server) {
     xcb_flush(conn);
 }
 
+/*
+ * Semantica de escala XWayland:
+ *   0 (Auto)  -> acompanha a escala do monitor (logical_factor = 1.0).
+ *   50..300   -> escala FISICA real no monitor:
+ *                logical_factor = (scale_percent / 100.0) / output_scale.
+ */
 static float compute_xwayland_visual_scale(
     const struct AgildoServer *server,
     const struct AgildoOutput *output,
@@ -14455,6 +14583,33 @@ static void xw_x11_to_layout_pos(
     }
 }
 
+static void xw_phys_x11_to_layout_pos(
+    const struct AgildoXwaylandView *view,
+    int x11_x,
+    int x11_y,
+    int *out_lx,
+    int *out_ly
+) {
+    int olx = 0;
+    int oly = 0;
+    int oxx = 0;
+    int oxy = 0;
+    get_xwayland_output_origins(view, &olx, &oly, &oxx, &oxy);
+    float out_scale = 1.0f;
+    struct AgildoOutput *out = get_xwayland_output((struct AgildoXwaylandView *)view);
+    if (out != NULL && out->wlr_output != NULL && out->wlr_output->scale > 0.0f) {
+        out_scale = out->wlr_output->scale;
+    } else if (view != NULL && view->server != NULL && view->server->current_scale_percent >= 100u) {
+        out_scale = (float)view->server->current_scale_percent / 100.0f;
+    }
+    if (out_lx != NULL) {
+        *out_lx = olx + (int)lround((double)(x11_x - oxx) / (double)out_scale);
+    }
+    if (out_ly != NULL) {
+        *out_ly = oly + (int)lround((double)(x11_y - oxy) / (double)out_scale);
+    }
+}
+
 static void xw_layout_to_x11_pos(
     const struct AgildoXwaylandView *view,
     int lx,
@@ -14490,6 +14645,46 @@ static void xw_layout_to_x11_size(
     if (h < 1) h = 1;
     if (out_x11_w != NULL) *out_x11_w = w;
     if (out_x11_h != NULL) *out_x11_h = h;
+}
+
+static void compute_xwayland_maximized_x11_rect(
+    struct AgildoXwaylandView *view,
+    struct AgildoOutput *output,
+    const struct wlr_box *work,
+    int *out_x,
+    int *out_y,
+    int *out_w,
+    int *out_h
+) {
+    int x11_x = 0;
+    int x11_y = 0;
+    int x11_w = 100;
+    int x11_h = 100;
+    if (work != NULL) {
+        xw_layout_to_x11_pos(view, work->x, work->y, &x11_x, &x11_y);
+        xw_layout_to_x11_size(view, work->width, work->height, &x11_w, &x11_h);
+        if (view != NULL && view->scale_percent > 0u &&
+            output != NULL && output->wlr_output != NULL) {
+            struct wlr_box full = {0};
+            int phys_w = 0;
+            int phys_h = 0;
+            wlr_output_transformed_resolution(output->wlr_output, &phys_w, &phys_h);
+            if (get_output_full_box(output, &full)) {
+                if (work->width == full.width && phys_w > 0) {
+                    int pw = (int)lround((double)phys_w * 100.0 / (double)view->scale_percent);
+                    if (pw >= 1) x11_w = pw;
+                }
+                if (work->height == full.height && phys_h > 0) {
+                    int ph = (int)lround((double)phys_h * 100.0 / (double)view->scale_percent);
+                    if (ph >= 1) x11_h = ph;
+                }
+            }
+        }
+    }
+    if (out_x != NULL) *out_x = x11_x;
+    if (out_y != NULL) *out_y = x11_y;
+    if (out_w != NULL) *out_w = x11_w;
+    if (out_h != NULL) *out_h = x11_h;
 }
 
 static bool xwayland_scaled_point_accepts_input(
@@ -14628,8 +14823,7 @@ static void apply_xwayland_scale_for_view(
             int x11_y = 0;
             int x11_w = 0;
             int x11_h = 0;
-            xw_layout_to_x11_pos(view, work.x, work.y, &x11_x, &x11_y);
-            xw_layout_to_x11_size(view, work.width, work.height, &x11_w, &x11_h);
+            compute_xwayland_maximized_x11_rect(view, output, &work, &x11_x, &x11_y, &x11_w, &x11_h);
             wlr_scene_node_set_position(&view->scene_tree->node, work.x, work.y);
             wlr_xwayland_surface_configure(
                 xs,
@@ -14645,7 +14839,7 @@ static void apply_xwayland_scale_for_view(
         get_xwayland_layout_size(view, &lw, &lh);
         int lx = view->scene_tree->node.x;
         int ly = view->scene_tree->node.y;
-        clamp_xwayland_position(view, lw, lh, &lx, &ly);
+        clamp_xwayland_position(view, lw, lh, &lx, &ly, true);
         wlr_scene_node_set_position(&view->scene_tree->node, lx, ly);
         int x11_x = lx;
         int x11_y = ly;
@@ -15293,8 +15487,7 @@ static void set_xwayland_maximized(struct AgildoXwaylandView *view, bool maximiz
         int x11_y = work.y;
         int x11_w = work.width;
         int x11_h = work.height;
-        xw_layout_to_x11_pos(view, work.x, work.y, &x11_x, &x11_y);
-        xw_layout_to_x11_size(view, work.width, work.height, &x11_w, &x11_h);
+        compute_xwayland_maximized_x11_rect(view, output, &work, &x11_x, &x11_y, &x11_w, &x11_h);
         wlr_xwayland_surface_configure(
             view->xsurface,
             (int16_t)x11_x,
@@ -15315,7 +15508,7 @@ static void set_xwayland_maximized(struct AgildoXwaylandView *view, bool maximiz
             : (work.height > 0 ? (work.height * 3) / 4 : 640);
         int rx = view->has_saved_geometry ? view->saved_geometry.x : work.x + (work.width - rw) / 2;
         int ry = view->has_saved_geometry ? view->saved_geometry.y : work.y + (work.height - rh) / 2;
-        clamp_xwayland_position(view, rw, rh, &rx, &ry);
+        clamp_xwayland_position(view, rw, rh, &rx, &ry, true);
         wlr_scene_node_set_position(&view->scene_tree->node, rx, ry);
         int x11_x = rx;
         int x11_y = ry;
@@ -15416,8 +15609,7 @@ static void set_xwayland_fullscreen(struct AgildoXwaylandView *view, bool fullsc
                 int x11_y = work.y;
                 int x11_w = work.width;
                 int x11_h = work.height;
-                xw_layout_to_x11_pos(view, work.x, work.y, &x11_x, &x11_y);
-                xw_layout_to_x11_size(view, work.width, work.height, &x11_w, &x11_h);
+                compute_xwayland_maximized_x11_rect(view, output, &work, &x11_x, &x11_y, &x11_w, &x11_h);
                 wlr_xwayland_surface_configure(
                     view->xsurface,
                     (int16_t)x11_x,
@@ -15443,7 +15635,7 @@ static void set_xwayland_fullscreen(struct AgildoXwaylandView *view, bool fullsc
             int ry = view->has_saved_fullscreen_geometry
                 ? view->saved_fullscreen_geometry.y
                 : work.y + (work.height - rh) / 2;
-            clamp_xwayland_position(view, rw, rh, &rx, &ry);
+            clamp_xwayland_position(view, rw, rh, &rx, &ry, true);
             wlr_scene_node_set_position(&view->scene_tree->node, rx, ry);
             int x11_x = rx;
             int x11_y = ry;
@@ -15592,7 +15784,7 @@ static void set_xwayland_minimized(struct AgildoXwaylandView *view, bool minimiz
         if (!view->maximized && !view->fullscreen) {
             int rx = view->anim_restore_x;
             int ry = view->anim_restore_y;
-            clamp_xwayland_position(view, base_w, base_h, &rx, &ry);
+            clamp_xwayland_position(view, base_w, base_h, &rx, &ry, true);
             view->anim_restore_x = rx;
             view->anim_restore_y = ry;
             wlr_scene_node_set_position(&view->scene_tree->node, rx, ry);
@@ -15820,12 +16012,22 @@ static void xwayland_map(struct wl_listener *listener, void *data) {
             get_xwayland_layout_size(view, &w, &h);
             int px = 0;
             int py = 0;
-            xw_x11_to_layout_pos(view, xs->x, xs->y, &px, &py);
-            if ((xs->x == 0 && xs->y == 0) || px < work.x || py < work.y) {
+            if (xs->parent != NULL) {
+                xw_x11_to_layout_pos(view, xs->x, xs->y, &px, &py);
+            } else {
+                xw_phys_x11_to_layout_pos(view, xs->x, xs->y, &px, &py);
+            }
+            int work_right = work.x + work.width;
+            int work_bottom = work.y + work.height;
+            bool out_of_work = (px < work.x) || (py < work.y) ||
+                (px >= work_right) || (py >= work_bottom) ||
+                (w <= work.width && px + w > work_right) ||
+                (h <= work.height && py + h > work_bottom);
+            if ((xs->x == 0 && xs->y == 0) || out_of_work) {
                 px = work.x + (work.width - w) / 2;
                 py = work.y + (work.height - h) / 2;
             }
-            clamp_xwayland_position(view, w, h, &px, &py);
+            clamp_xwayland_position(view, w, h, &px, &py, true);
             wlr_scene_node_set_position(&view->scene_tree->node, px, py);
             int x11_x = px;
             int x11_y = py;
@@ -16032,8 +16234,9 @@ static void xwayland_request_configure(struct wl_listener *listener, void *data)
         } else if (view->maximized && output != NULL) {
             struct wlr_box work = {0};
             if (get_output_work_area(output, &work, NULL)) {
-                xw_layout_to_x11_pos(view, work.x, work.y, &cur_x11_x, &cur_x11_y);
-                xw_layout_to_x11_size(view, work.width, work.height, &cur_x11_w, &cur_x11_h);
+                compute_xwayland_maximized_x11_rect(
+                    view, output, &work, &cur_x11_x, &cur_x11_y, &cur_x11_w, &cur_x11_h
+                );
             }
         }
         wlr_xwayland_surface_configure(
@@ -16045,15 +16248,54 @@ static void xwayland_request_configure(struct wl_listener *listener, void *data)
         );
         return;
     }
-    int nx = 0;
-    int ny = 0;
-    xw_x11_to_layout_pos(view, ev->x, ev->y, &nx, &ny);
+    uint16_t req_w = ((ev->mask & XCB_CONFIG_WINDOW_WIDTH) && ev->width > 0)
+        ? ev->width : xs->width;
+    uint16_t req_h = ((ev->mask & XCB_CONFIG_WINDOW_HEIGHT) && ev->height > 0)
+        ? ev->height : xs->height;
+    if (req_w < 1) req_w = 1;
+    if (req_h < 1) req_h = 1;
+
+    int nx = view->scene_tree != NULL ? view->scene_tree->node.x : 0;
+    int ny = view->scene_tree != NULL ? view->scene_tree->node.y : 0;
     double vs = view->visual_scale > 0.0f ? (double)view->visual_scale : 1.0;
-    int nw = ev->width > 0 ? (int)lround((double)ev->width * vs) : 100;
-    int nh = ev->height > 0 ? (int)lround((double)ev->height * vs) : 100;
+    int nw = (int)lround((double)req_w * vs);
+    int nh = (int)lround((double)req_h * vs);
     if (nw < 1) nw = 1;
     if (nh < 1) nh = 1;
-    clamp_xwayland_position(view, nw, nh, &nx, &ny);
+
+    bool req_x = ((ev->mask & XCB_CONFIG_WINDOW_X) != 0) && (ev->x != xs->x);
+    bool req_y = ((ev->mask & XCB_CONFIG_WINDOW_Y) != 0) && (ev->y != xs->y);
+    if (req_x || req_y) {
+        int cand_x = nx;
+        int cand_y = ny;
+        xw_x11_to_layout_pos(view, ev->x, ev->y, &cand_x, &cand_y);
+        if (xs->parent == NULL) {
+            struct AgildoOutput *output = get_xwayland_output(view);
+            struct wlr_box work = {0};
+            if (output != NULL && output->wlr_output != NULL &&
+                output->wlr_output->scale > 1.01f &&
+                get_output_work_area(output, &work, NULL)) {
+                int work_right = work.x + work.width;
+                int work_bottom = work.y + work.height;
+                bool out_bounds =
+                    (req_x && (cand_x < work.x || cand_x >= work_right ||
+                               (nw <= work.width && cand_x + nw > work_right))) ||
+                    (req_y && (cand_y < work.y || cand_y >= work_bottom ||
+                               (nh <= work.height && cand_y + nh > work_bottom)));
+                if (out_bounds) {
+                    int px_phys = cand_x;
+                    int py_phys = cand_y;
+                    xw_phys_x11_to_layout_pos(view, ev->x, ev->y, &px_phys, &py_phys);
+                    if (req_x) cand_x = px_phys;
+                    if (req_y) cand_y = py_phys;
+                }
+            }
+        }
+        if (req_x) nx = cand_x;
+        if (req_y) ny = cand_y;
+    }
+
+    clamp_xwayland_position(view, nw, nh, &nx, &ny, true);
     if (view->scene_tree != NULL) {
         wlr_scene_node_set_position(&view->scene_tree->node, nx, ny);
     }
@@ -16061,9 +16303,13 @@ static void xwayland_request_configure(struct wl_listener *listener, void *data)
     int out_x11_y = ev->y;
     xw_layout_to_x11_pos(view, nx, ny, &out_x11_x, &out_x11_y);
     wlr_xwayland_surface_configure(
-        xs, (int16_t)out_x11_x, (int16_t)out_x11_y, ev->width, ev->height
+        xs, (int16_t)out_x11_x, (int16_t)out_x11_y, req_w, req_h
     );
     update_dock_occlusion(view->server);
+    if (view->server->cursor != NULL &&
+        view->server->cursor_mode == AGILDO_CURSOR_PASSTHROUGH) {
+        process_cursor_motion(view->server, (uint32_t)monotonic_ms_now());
+    }
 }
 
 static void xwayland_request_move(struct wl_listener *listener, void *data) {
@@ -16213,14 +16459,42 @@ static void xwayland_set_geometry(struct wl_listener *listener, void *data) {
     if (view == NULL || !view->mapped || view->xsurface == NULL || view->scene_tree == NULL) {
         return;
     }
-    if (view->override_redirect ||
-        (!view->fullscreen && !view->maximized && view != view->server->grabbed_xwayland)) {
+    if (view->override_redirect) {
         int lx = view->xsurface->x;
         int ly = view->xsurface->y;
         xw_x11_to_layout_pos(view, view->xsurface->x, view->xsurface->y, &lx, &ly);
         wlr_scene_node_set_position(&view->scene_tree->node, lx, ly);
         apply_xwayland_scene_scale(view);
         update_dock_occlusion(view->server);
+    } else if (!view->fullscreen && !view->maximized && view != view->server->grabbed_xwayland) {
+        int lx = view->xsurface->x;
+        int ly = view->xsurface->y;
+        xw_x11_to_layout_pos(view, view->xsurface->x, view->xsurface->y, &lx, &ly);
+        int lw = 100;
+        int lh = 100;
+        get_xwayland_layout_size(view, &lw, &lh);
+        bool clamped = clamp_xwayland_position(view, lw, lh, &lx, &ly, true);
+        wlr_scene_node_set_position(&view->scene_tree->node, lx, ly);
+        apply_xwayland_scene_scale(view);
+        if (clamped) {
+            int x11_x = lx;
+            int x11_y = ly;
+            xw_layout_to_x11_pos(view, lx, ly, &x11_x, &x11_y);
+            if (x11_x != view->xsurface->x || x11_y != view->xsurface->y) {
+                wlr_xwayland_surface_configure(
+                    view->xsurface,
+                    (int16_t)x11_x,
+                    (int16_t)x11_y,
+                    view->xsurface->width,
+                    view->xsurface->height
+                );
+            }
+        }
+        update_dock_occlusion(view->server);
+        if (view->server->cursor != NULL &&
+            view->server->cursor_mode == AGILDO_CURSOR_PASSTHROUGH) {
+            process_cursor_motion(view->server, (uint32_t)monotonic_ms_now());
+        }
     }
 }
 

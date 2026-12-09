@@ -455,4 +455,48 @@ if [[ "$EXIT_CODE2" -ne 0 ]]; then
 fi
 wait_for_log '\[agildo:shutdown\] Encerramento concluido\.' 20
 echo "[smoke] PASS: Persistencia apos reinicio validada em agildo_settings_v1"
+
+# 7. Regressao HiDPI (output 200%, ex.: 2560x1440 -> logico 1280x720): sem dupla escala, posicionamento fisico->logico e 100% 1:1
+FIFO3="${TMP_DIR}/control3.fifo"
+LOG3="${TMP_DIR}/compositor3.log"
+mkfifo "$FIFO3"
+if [[ "$MODE" == "headless" ]]; then
+    AGILDO_SCALE=2.0 AGILDO_HEADLESS_SIZE=2560x1440 XDG_CONFIG_HOME="${TMP_DIR}/config3" XDG_STATE_HOME="${TMP_DIR}/state3" \
+        WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 \
+        timeout -k 2 25s "$BIN" -d --control-fifo "$FIFO3" -s "true" >"$LOG3" 2>&1 &
+    COMP_PID=$!
+else
+    AGILDO_SCALE=2.0 XDG_CONFIG_HOME="${TMP_DIR}/config3" XDG_STATE_HOME="${TMP_DIR}/state3" \
+        timeout -k 2 25s "$BIN" -d --control-fifo "$FIFO3" -s "true" >"$LOG3" 2>&1 &
+    COMP_PID=$!
+fi
+LOG="$LOG3"
+wait_for_log 'WAYLAND_DISPLAY=wayland-' 50
+wait_for_log '\[agildo:scale\] output=.* scale=2\.00 \(200%\)' 30
+wait_for_log '\[agildo:xwayland\] initialized DISPLAY=:' 30
+SOCKET3="$(sed -n 's/.*WAYLAND_DISPLAY=\([^[:space:]]*\).*/\1/p' "$LOG3" | head -n1)"
+X_DISPLAY3="$(sed -n 's/.*\[agildo:xwayland\] initialized DISPLAY=\([^[:space:]]*\).*/\1/p' "$LOG3" | head -n1)"
+if [[ -z "$SOCKET3" ]] || [[ -z "$X_DISPLAY3" ]]; then
+    echo "ERRO: Falha ao extrair WAYLAND_DISPLAY ou DISPLAY na sessao HiDPI." >&2
+    cat "$LOG3" >&2 || true
+    exit 1
+fi
+if command -v xdpyinfo >/dev/null 2>&1; then
+    DISPLAY="$X_DISPLAY3" timeout 8 xdpyinfo >/dev/null 2>&1 || true
+    wait_for_log '\[agildo:xwayland\] ready DISPLAY=' 30
+fi
+WAYLAND_DISPLAY="$SOCKET3" DISPLAY="$X_DISPLAY3" timeout 20s "$XWAYLAND_SCALE_TEST" --fifo "$FIFO3" --output-scale 200
+printf 'alt+shift+q\n' > "$FIFO3"
+set +e
+wait "$COMP_PID"
+EXIT_CODE3=$?
+set -e
+COMP_PID=""
+if [[ "$EXIT_CODE3" -ne 0 ]]; then
+    echo "ERRO: Compositor HiDPI encerrou com codigo $EXIT_CODE3" >&2
+    cat "$LOG3" >&2 || true
+    exit 1
+fi
+wait_for_log '\[agildo:shutdown\] Encerramento concluido\.' 20
+echo "[smoke] PASS: Regressao HiDPI (output 200%, regras 150%/200%/100%, posicionamento fisico->logico e clamp)"
 echo "[smoke] TODOS OS TESTES PASSARAM (${MODE})."

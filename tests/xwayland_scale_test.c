@@ -36,6 +36,7 @@ struct TestToplevel {
     char *app_id;
     char *title;
     bool maximized;
+    bool closed;
     struct TestToplevel *next;
 };
 
@@ -113,6 +114,7 @@ static void tl_closed(void *data, struct zwlr_foreign_toplevel_handle_v1 *handle
     (void)handle;
     struct TestToplevel *t = data;
     t->maximized = false;
+    t->closed = true;
 }
 
 static void tl_parent(
@@ -190,7 +192,7 @@ static const struct wl_registry_listener reg_listener = {
 
 static struct TestToplevel *find_toplevel_by_app_id(struct TestApp *app, const char *app_id) {
     for (struct TestToplevel *t = app->toplevels; t != NULL; t = t->next) {
-        if (t->app_id != NULL && strcmp(t->app_id, app_id) == 0) {
+        if (!t->closed && t->app_id != NULL && strcmp(t->app_id, app_id) == 0) {
             return t;
         }
     }
@@ -432,11 +434,376 @@ static bool click_and_verify(
     return true;
 }
 
+static bool assert_inside_logical_workarea(
+    int sx,
+    int sy,
+    int sw,
+    int sh,
+    double vs,
+    int log_w,
+    int log_h,
+    const char *label
+) {
+    int lx = (int)lround((double)sx * vs);
+    int ly = (int)lround((double)sy * vs);
+    int lw = (int)lround((double)sw * vs);
+    int lh = (int)lround((double)sh * vs);
+    if (lx < 0 || ly < 0 || lx + lw > log_w || ly + lh > log_h) {
+        fprintf(
+            stderr,
+            "xwayland_scale_test: (%s) janela escapou da area util logica (%dx%d): layout=(%d,%d %dx%d) X11=(%d,%d %dx%d) vs=%.3f\n",
+            label,
+            log_w,
+            log_h,
+            lx,
+            ly,
+            lw,
+            lh,
+            sx,
+            sy,
+            sw,
+            sh,
+            vs
+        );
+        return false;
+    }
+    printf(
+        "[xwayland_scale_test] PASS %s: layout=(%d,%d %dx%d) contido em 0..%dx%d (X11=%d,%d %dx%d vs=%.3f)\n",
+        label,
+        lx,
+        ly,
+        lw,
+        lh,
+        log_w,
+        log_h,
+        sx,
+        sy,
+        sw,
+        sh,
+        vs
+    );
+    return true;
+}
+
+static int run_hidpi_suite(
+    struct TestApp *app,
+    xcb_connection_t *conn,
+    xcb_screen_t *screen,
+    const char *fifo_path,
+    int output_scale_pct
+) {
+    double out_scale = (double)output_scale_pct / 100.0;
+    int phys_w = (int)screen->width_in_pixels;
+    int phys_h = (int)screen->height_in_pixels;
+    int log_w = (int)lround((double)phys_w / out_scale);
+    int log_h = (int)lround((double)phys_h / out_scale);
+    printf(
+        "[xwayland_scale_test] HiDPI suite: output_scale=%d%% phys=%dx%d log=%dx%d\n",
+        output_scale_pct,
+        phys_w,
+        phys_h,
+        log_w,
+        log_h
+    );
+
+    uint16_t win_w = (log_w >= 480) ? 400u : (uint16_t)((log_w * 5) / 10);
+    uint16_t win_h = (log_h >= 360) ? 300u : (uint16_t)((log_h * 5) / 10);
+    if (win_w < 160u) win_w = 160u;
+    if (win_h < 120u) win_h = 120u;
+    int click_in_x = (int)lround((double)win_w * 0.65);
+    int click_in_y = (int)lround((double)win_h * 0.60);
+
+    if (!send_fifo(fifo_path, "xw_default_scale 0\n") ||
+        !send_fifo(fifo_path, "xw_rule_set class steam 150\n") ||
+        !send_fifo(fifo_path, "xw_rule_set class steam_app_* 100\n")) {
+        return 1;
+    }
+    pump_wayland(app, 120);
+
+    /* (a1) Steam 150% on 200% output -> logical_factor = 0.75 (sem dupla escala) */
+    double vs_150 = 1.5 / out_scale;
+    xcb_window_t win_steam = create_x11_window(
+        conn, screen, 0, 0, win_w, win_h, "steam", "Steam HiDPI Test", false
+    );
+    pump_wayland(app, 200);
+
+    int sx = 0, sy = 0, sw = 0, sh = 0;
+    if (!get_x11_window_root_rect(conn, screen, win_steam, &sx, &sy, &sw, &sh)) {
+        return 1;
+    }
+    if (!click_and_verify(
+            app,
+            conn,
+            win_steam,
+            fifo_path,
+            (int)lround((double)(sx + click_in_x) * vs_150),
+            (int)lround((double)(sy + click_in_y) * vs_150),
+            click_in_x,
+            click_in_y,
+            "hidpi_steam_150"
+        )) {
+        return 1;
+    }
+
+    /* OR popup inherits steam 150% -> vs = 0.75 */
+    xcb_window_t win_popup = create_x11_window(
+        conn, screen, (int16_t)(sx + 30), (int16_t)(sy + 40), 160, 120, NULL, NULL, true
+    );
+    pump_wayland(app, 150);
+    if (!click_and_verify(
+            app,
+            conn,
+            win_popup,
+            fifo_path,
+            (int)lround((double)(sx + 30 + 100) * vs_150),
+            (int)lround((double)(sy + 40 + 70) * vs_150),
+            100,
+            70,
+            "hidpi_popup_150"
+        )) {
+        return 1;
+    }
+    xcb_destroy_window(conn, win_popup);
+    xcb_flush(conn);
+    pump_wayland(app, 100);
+
+    /* Maximize Steam at 150% -> X11 must be ~ phys * (100/150) (e.g. ~1707x960 at 2560x1440) */
+    struct TestToplevel *tl_steam = find_toplevel_by_app_id(app, "steam");
+    if (tl_steam == NULL || tl_steam->handle == NULL) {
+        fprintf(stderr, "xwayland_scale_test: handle 'steam' nao encontrado em HiDPI.\n");
+        return 1;
+    }
+    zwlr_foreign_toplevel_handle_v1_set_maximized(tl_steam->handle);
+    wl_display_flush(app->display);
+    pump_wayland(app, 250);
+    if (!get_x11_window_root_rect(conn, screen, win_steam, &sx, &sy, &sw, &sh)) {
+        return 1;
+    }
+    int exp_max_w_150 = (int)lround((double)phys_w * 100.0 / 150.0);
+    int exp_max_h_150 = (int)lround((double)phys_h * 100.0 / 150.0);
+    if (abs(sw - exp_max_w_150) > 8 || abs(sh - exp_max_h_150) > 8) {
+        fprintf(
+            stderr,
+            "xwayland_scale_test: HiDPI steam_150 maximizado esperado ~%dx%d, obtido %dx%d\n",
+            exp_max_w_150,
+            exp_max_h_150,
+            sw,
+            sh
+        );
+        return 1;
+    }
+    int mx = sw / 2;
+    int my = sh / 2;
+    if (!click_and_verify(
+            app,
+            conn,
+            win_steam,
+            fifo_path,
+            (int)lround((double)(sx + mx) * vs_150),
+            (int)lround((double)(sy + my) * vs_150),
+            mx,
+            my,
+            "hidpi_steam_max_150"
+        )) {
+        return 1;
+    }
+
+    /* (a2) Live rescale maximized Steam 150% -> 200% (logical_factor = 1.0, ~log_w x log_h) */
+    if (!send_fifo(fifo_path, "xw_rule_set class steam 200\n")) {
+        return 1;
+    }
+    pump_wayland(app, 220);
+    if (!get_x11_window_root_rect(conn, screen, win_steam, &sx, &sy, &sw, &sh)) {
+        return 1;
+    }
+    double vs_200 = 2.0 / out_scale;
+    int exp_max_w_200 = (int)lround((double)phys_w * 100.0 / 200.0);
+    int exp_max_h_200 = (int)lround((double)phys_h * 100.0 / 200.0);
+    if (abs(sw - exp_max_w_200) > 8 || abs(sh - exp_max_h_200) > 8) {
+        fprintf(
+            stderr,
+            "xwayland_scale_test: HiDPI steam_200 maximizado esperado ~%dx%d, obtido %dx%d\n",
+            exp_max_w_200,
+            exp_max_h_200,
+            sw,
+            sh
+        );
+        return 1;
+    }
+    mx = sw / 2;
+    my = sh / 2;
+    if (!click_and_verify(
+            app,
+            conn,
+            win_steam,
+            fifo_path,
+            (int)lround((double)(sx + mx) * vs_200),
+            (int)lround((double)(sy + my) * vs_200),
+            mx,
+            my,
+            "hidpi_steam_max_200"
+        )) {
+        return 1;
+    }
+
+    xcb_destroy_window(conn, win_steam);
+    xcb_flush(conn);
+    pump_wayland(app, 120);
+
+    /* (b) Physical coordinate initial request (x=1100, y=500) must map inside logical work area */
+    const char *pos_classes[2] = {"steam", "steam_auto"};
+    const char *pos_labels[2] = {"hidpi_pos_200", "hidpi_pos_auto"};
+    for (int i = 0; i < 2; ++i) {
+        xcb_window_t wpos = create_x11_window(
+            conn, screen, 1100, 500, win_w, win_h, pos_classes[i], "Steam Pos Test", false
+        );
+        pump_wayland(app, 200);
+        if (!get_x11_window_root_rect(conn, screen, wpos, &sx, &sy, &sw, &sh)) {
+            return 1;
+        }
+        if (!assert_inside_logical_workarea(sx, sy, sw, sh, 1.0, log_w, log_h, pos_labels[i])) {
+            return 1;
+        }
+        int expected_lx = (int)lround(1100.0 / out_scale);
+        int expected_ly = (int)lround(500.0 / out_scale);
+        if (expected_lx + (int)win_w <= log_w && expected_ly + (int)win_h <= log_h) {
+            if (abs(sx - expected_lx) > 6 || abs(sy - expected_ly) > 6) {
+                fprintf(
+                    stderr,
+                    "xwayland_scale_test: (%s) esperado proximo de (%d,%d), obtido (%d,%d)\n",
+                    pos_labels[i],
+                    expected_lx,
+                    expected_ly,
+                    sx,
+                    sy
+                );
+                return 1;
+            }
+        }
+        if (!click_and_verify(
+                app,
+                conn,
+                wpos,
+                fifo_path,
+                sx + click_in_x,
+                sy + click_in_y,
+                click_in_x,
+                click_in_y,
+                pos_labels[i]
+            )) {
+            return 1;
+        }
+
+        /* Also attempt out-of-bounds ConfigureRequest near physical bottom-right */
+        uint32_t cfg_vals[2] = {(uint32_t)(phys_w - 80), (uint32_t)(phys_h - 80)};
+        xcb_configure_window(
+            conn, wpos, XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y, cfg_vals
+        );
+        xcb_flush(conn);
+        pump_wayland(app, 180);
+        if (!get_x11_window_root_rect(conn, screen, wpos, &sx, &sy, &sw, &sh)) {
+            return 1;
+        }
+        if (!assert_inside_logical_workarea(sx, sy, sw, sh, 1.0, log_w, log_h, "hidpi_cfg_clamp")) {
+            return 1;
+        }
+        if (!click_and_verify(
+                app,
+                conn,
+                wpos,
+                fifo_path,
+                sx + click_in_x,
+                sy + click_in_y,
+                click_in_x,
+                click_in_y,
+                "hidpi_cfg_clamp_click"
+            )) {
+            return 1;
+        }
+
+        xcb_destroy_window(conn, wpos);
+        xcb_flush(conn);
+        pump_wayland(app, 100);
+    }
+
+    /* (c) Rule 100% preserves 1:1 physical pixels on scaled 200% output */
+    double vs_100 = 1.0 / out_scale;
+    xcb_window_t win_game = create_x11_window(
+        conn, screen, 0, 0, win_w, win_h, "steam_app_1091500", "Cyberpunk HiDPI", false
+    );
+    pump_wayland(app, 200);
+    if (!get_x11_window_root_rect(conn, screen, win_game, &sx, &sy, &sw, &sh)) {
+        return 1;
+    }
+    if (!click_and_verify(
+            app,
+            conn,
+            win_game,
+            fifo_path,
+            (int)lround((double)(sx + click_in_x) * vs_100),
+            (int)lround((double)(sy + click_in_y) * vs_100),
+            click_in_x,
+            click_in_y,
+            "hidpi_game_100"
+        )) {
+        return 1;
+    }
+
+    struct TestToplevel *tl_game = find_toplevel_by_app_id(app, "steam_app_1091500");
+    if (tl_game == NULL || tl_game->handle == NULL) {
+        fprintf(stderr, "xwayland_scale_test: handle 'steam_app_1091500' nao encontrado em HiDPI.\n");
+        return 1;
+    }
+    zwlr_foreign_toplevel_handle_v1_set_maximized(tl_game->handle);
+    wl_display_flush(app->display);
+    pump_wayland(app, 250);
+    if (!get_x11_window_root_rect(conn, screen, win_game, &sx, &sy, &sw, &sh)) {
+        return 1;
+    }
+    if (abs(sw - phys_w) > 8 || abs(sh - phys_h) > 8) {
+        fprintf(
+            stderr,
+            "xwayland_scale_test: HiDPI game_100 maximizado esperado ~%dx%d (1:1 fisico), obtido %dx%d\n",
+            phys_w,
+            phys_h,
+            sw,
+            sh
+        );
+        return 1;
+    }
+    mx = sw / 2;
+    my = sh / 2;
+    if (!click_and_verify(
+            app,
+            conn,
+            win_game,
+            fifo_path,
+            (int)lround((double)(sx + mx) * vs_100),
+            (int)lround((double)(sy + my) * vs_100),
+            mx,
+            my,
+            "hidpi_game_max_100"
+        )) {
+        return 1;
+    }
+
+    xcb_destroy_window(conn, win_game);
+    xcb_flush(conn);
+    pump_wayland(app, 100);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const char *fifo_path = getenv("AGILDO_CONTROL_FIFO");
+    int output_scale_pct = 100;
     for (int i = 1; i + 1 < argc; i += 2) {
         if (strcmp(argv[i], "--fifo") == 0) {
             fifo_path = argv[i + 1];
+        } else if (strcmp(argv[i], "--output-scale") == 0) {
+            output_scale_pct = atoi(argv[i + 1]);
+            if (output_scale_pct < 100) {
+                output_scale_pct = 100;
+            }
         }
     }
     if (fifo_path == NULL || fifo_path[0] == '\0') {
@@ -463,6 +830,13 @@ int main(int argc, char **argv) {
         return 1;
     }
     xcb_screen_t *screen = xcb_setup_roots_iterator(xcb_get_setup(conn)).data;
+
+    if (output_scale_pct > 100) {
+        int rc = run_hidpi_suite(&app, conn, screen, fifo_path, output_scale_pct);
+        xcb_disconnect(conn);
+        wl_display_disconnect(app.display);
+        return rc;
+    }
 
     /* 1. Configure default scale and per-app rules dynamically */
     if (!send_fifo(fifo_path, "xw_default_scale 125\n") ||
