@@ -1405,7 +1405,7 @@ static bool client_is_allowed_agildo_shell(
     const char *home = getenv("HOME");
     if (!allowed && home != NULL && home[0] != '\0') {
         if (exe_matches_joined(exe_path, home, ".local/bin/agildodock") ||
-            exe_matches_joined(exe_path, home, "AgildoDockCpp_Wayland/build/agildodock")) {
+            exe_matches_joined(exe_path, home, "AgildoShell/build/agildodock")) {
             allowed = true;
         }
     }

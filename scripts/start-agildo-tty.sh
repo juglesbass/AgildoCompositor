@@ -86,7 +86,7 @@ resolve_dock_bin() {
     local cand=""
     for cand in \
         "$HOME/.local/bin/agildodock" \
-        "$HOME/AgildoDockCpp_Wayland/build/agildodock"; do
+        "$HOME/AgildoShell/build/agildodock"; do
         if [[ -x "$cand" ]]; then
             printf '%s\n' "$cand"
             return 0

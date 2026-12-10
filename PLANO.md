@@ -4,7 +4,7 @@
 Construir um compositor Wayland leve, estável e autoral em C/C++20 usando wlroots, focado em desktop diário no CachyOS (AMD Radeon RX 6600, jogos via Steam/Proton e XWayland) com comportamento integrado estilo macOS.
 
 ## Contexto da Dock / Shell (Processo Separado)
-- O shell visual (dock, barra superior e futura área de trabalho) já existe em um repositório separado (AgildoDockCpp_Wayland), feito em C++ e Qt6/QML.
+- O shell visual (dock, barra superior e futura área de trabalho) já existe em um repositório separado (AgildoShell), feito em C++ e Qt6/QML.
 - Arquitetura de 2 processos (estilo macOS WindowServer + Dock): o compositor cuida da GPU, entrada, cena (wlr_scene), janelas e física; o shell Qt6/QML cuida da interface.
 - A dock usa wlr-layer-shell para posicionamento/reserva de tela e futuramente usará um protocolo privado (agildo-shell-v1.xml) para integração total estilo macOS (colisão física de janelas com a dock, sincronização da barra superior com o app em foco e minimizar direto para o ícone).
 
