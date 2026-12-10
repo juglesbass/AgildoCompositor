@@ -1399,20 +1399,25 @@ static bool client_is_allowed_agildo_shell(
         return false;
     }
 
-    bool allowed = (strcmp(exe_path, "/usr/bin/agildodock") == 0) ||
+    bool allowed = (strcmp(exe_path, "/usr/bin/agildoshell") == 0) ||
+        (strcmp(exe_path, "/usr/local/bin/agildoshell") == 0) ||
+        (strcmp(exe_path, "/usr/bin/agildodock") == 0) ||
         (strcmp(exe_path, "/usr/local/bin/agildodock") == 0);
 
     const char *home = getenv("HOME");
     if (!allowed && home != NULL && home[0] != '\0') {
-        if (exe_matches_joined(exe_path, home, ".local/bin/agildodock") ||
-            exe_matches_joined(exe_path, home, "AgildoShell/build/agildodock")) {
+        if (exe_matches_joined(exe_path, home, ".local/bin/agildoshell") ||
+            exe_matches_joined(exe_path, home, ".local/bin/agildodock") ||
+            exe_matches_joined(exe_path, home, "AgildoShell/build/agildodock") ||
+            exe_matches_joined(exe_path, home, "AgildoShell/build/agildoshell")) {
             allowed = true;
         }
     }
 
     char self_dir[4096];
     if (!allowed && resolve_self_exe_dir(self_dir, sizeof(self_dir))) {
-        if (exe_matches_joined(exe_path, self_dir, "agildodock")) {
+        if (exe_matches_joined(exe_path, self_dir, "agildoshell") ||
+            exe_matches_joined(exe_path, self_dir, "agildodock")) {
             allowed = true;
         }
         const char *allow_test = getenv("AGILDO_ALLOW_SHELL_TEST");

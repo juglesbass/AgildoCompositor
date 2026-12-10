@@ -73,25 +73,28 @@ resolve_compositor_bin() {
 }
 
 resolve_dock_bin() {
+    if [[ -n "${AGILDO_SHELL_BIN:-}" ]] && [[ -x "${AGILDO_SHELL_BIN}" ]]; then
+        printf '%s\n' "${AGILDO_SHELL_BIN}"
+        return 0
+    fi
     if [[ -n "${AGILDO_DOCK_BIN:-}" ]] && [[ -x "${AGILDO_DOCK_BIN}" ]]; then
         printf '%s\n' "${AGILDO_DOCK_BIN}"
         return 0
     fi
+    if [[ -x "$HOME/.local/bin/agildoshell" ]]; then
+        printf '%s\n' "$HOME/.local/bin/agildoshell"
+        return 0
+    fi
     local path_bin=""
-    path_bin="$(command -v agildodock 2>/dev/null || true)"
+    path_bin="$(command -v agildoshell 2>/dev/null || true)"
     if [[ -n "$path_bin" ]] && [[ -x "$path_bin" ]]; then
         printf '%s\n' "$path_bin"
         return 0
     fi
-    local cand=""
-    for cand in \
-        "$HOME/.local/bin/agildodock" \
-        "$HOME/AgildoShell/build/agildodock"; do
-        if [[ -x "$cand" ]]; then
-            printf '%s\n' "$cand"
-            return 0
-        fi
-    done
+    if [[ -x "$HOME/AgildoShell/build/agildodock" ]]; then
+        printf '%s\n' "$HOME/AgildoShell/build/agildodock"
+        return 0
+    fi
     return 1
 }
 
@@ -104,7 +107,7 @@ if [[ -z "$COMPOSITOR_BIN" ]] || [[ ! -x "$COMPOSITOR_BIN" ]]; then
 fi
 
 if [[ -z "$DOCK_BIN" ]] || [[ ! -x "$DOCK_BIN" ]]; then
-    echo "[agildo] ERRO: Binário da AgildoDock não encontrado ou não executável." >&2
+    echo "[agildo] ERRO: Binário do AgildoShell (agildoshell) não encontrado ou não executável." >&2
     exit 1
 fi
 
@@ -174,7 +177,8 @@ export MOZ_ENABLE_WAYLAND=1
 
 printf -v DOCK_QUOTED '%q' "$DOCK_BIN"
 USE_SYSTEMD_DOCK=0
-if [[ "$SDDM_MODE" -eq 1 ]] && [[ "$DOCK_BIN" == "/usr/bin/agildodock" ]] && \
+if [[ "$SDDM_MODE" -eq 1 ]] && \
+   [[ "$DOCK_BIN" == "$HOME/.local/bin/agildoshell" || "$DOCK_BIN" == "/usr/bin/agildoshell" || "$DOCK_BIN" == "/usr/local/bin/agildoshell" ]] && \
    command -v systemctl >/dev/null 2>&1 && \
    systemctl --user cat agildo-dock.service >/dev/null 2>&1; then
     USE_SYSTEMD_DOCK=1
