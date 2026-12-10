@@ -33,6 +33,12 @@ struct TestToplevel {
     struct TestToplevel *next;
 };
 
+struct TestMapping {
+    uint32_t id;
+    uint32_t foreign_object_id;
+    uint32_t pid;
+};
+
 struct TestApp {
     struct wl_display *display;
     struct wl_registry *registry;
@@ -40,6 +46,7 @@ struct TestApp {
     struct wl_seat *seat;
     struct zwlr_foreign_toplevel_manager_v1 *manager;
     struct agildo_shell_v1 *agildo_shell;
+    uint32_t agildo_shell_version;
     struct wl_surface *surface;
     struct TestToplevel *toplevels;
 
@@ -59,6 +66,9 @@ struct TestApp {
     uint32_t thumb_frames_received;
     uint32_t last_thumb_w;
     uint32_t last_thumb_h;
+
+    struct TestMapping mappings[32];
+    size_t mapping_count;
 };
 
 static void toplevel_handle_title(
@@ -270,10 +280,109 @@ static void shell_handle_toplevel_thumbnail_frame(
     }
 }
 
+static void shell_handle_dismiss_popups(
+    void *data,
+    struct agildo_shell_v1 *shell,
+    uint32_t reason
+) {
+    (void)data; (void)shell; (void)reason;
+}
+
+static void shell_handle_compositor_settings(
+    void *data,
+    struct agildo_shell_v1 *shell,
+    uint32_t scale_percent,
+    uint32_t minimize_effect
+) {
+    (void)data; (void)shell; (void)scale_percent; (void)minimize_effect;
+}
+
+static void shell_handle_topbar_reveal_changed(
+    void *data,
+    struct agildo_shell_v1 *shell,
+    uint32_t revealed
+) {
+    (void)data; (void)shell; (void)revealed;
+}
+
+static void shell_handle_wallpaper_changed(
+    void *data,
+    struct agildo_shell_v1 *shell,
+    const char *path
+) {
+    (void)data; (void)shell; (void)path;
+}
+
+static void shell_handle_cursor_config_changed(
+    void *data,
+    struct agildo_shell_v1 *shell,
+    const char *theme,
+    uint32_t size
+) {
+    (void)data; (void)shell; (void)theme; (void)size;
+}
+
+static void shell_handle_pointer_config_changed(
+    void *data,
+    struct agildo_shell_v1 *shell,
+    int32_t speed_percent,
+    uint32_t accel_profile,
+    uint32_t natural_scroll,
+    uint32_t tap_to_click
+) {
+    (void)data; (void)shell; (void)speed_percent; (void)accel_profile;
+    (void)natural_scroll; (void)tap_to_click;
+}
+
+static void shell_handle_keyboard_config_changed(
+    void *data,
+    struct agildo_shell_v1 *shell,
+    const char *layout,
+    const char *variant,
+    uint32_t repeat_rate,
+    uint32_t repeat_delay
+) {
+    (void)data; (void)shell; (void)layout; (void)variant;
+    (void)repeat_rate; (void)repeat_delay;
+}
+
+static void shell_handle_toplevel_foreign_mapping(
+    void *data,
+    struct agildo_shell_v1 *shell,
+    uint32_t id,
+    uint32_t foreign_object_id,
+    uint32_t pid
+) {
+    (void)shell;
+    struct TestApp *app = data;
+    for (size_t i = 0; i < app->mapping_count; ++i) {
+        if (app->mappings[i].id == id) {
+            app->mappings[i].foreign_object_id = foreign_object_id;
+            app->mappings[i].pid = pid;
+            return;
+        }
+    }
+    if (app->mapping_count < 32) {
+        app->mappings[app->mapping_count++] = (struct TestMapping){
+            .id = id,
+            .foreign_object_id = foreign_object_id,
+            .pid = pid,
+        };
+    }
+}
+
 static const struct agildo_shell_v1_listener shell_listener = {
     .dock_occlusion_changed = shell_handle_dock_occlusion_changed,
     .focused_toplevel_changed = shell_handle_focused_toplevel_changed,
     .toplevel_thumbnail_frame = shell_handle_toplevel_thumbnail_frame,
+    .dismiss_popups = shell_handle_dismiss_popups,
+    .compositor_settings = shell_handle_compositor_settings,
+    .topbar_reveal_changed = shell_handle_topbar_reveal_changed,
+    .wallpaper_changed = shell_handle_wallpaper_changed,
+    .cursor_config_changed = shell_handle_cursor_config_changed,
+    .pointer_config_changed = shell_handle_pointer_config_changed,
+    .keyboard_config_changed = shell_handle_keyboard_config_changed,
+    .toplevel_foreign_mapping = shell_handle_toplevel_foreign_mapping,
 };
 
 static void registry_global(
@@ -295,10 +404,11 @@ static void registry_global(
         );
         zwlr_foreign_toplevel_manager_v1_add_listener(app->manager, &manager_listener, app);
     } else if (strcmp(interface, agildo_shell_v1_interface.name) == 0) {
-        uint32_t v = version < 2 ? version : 2;
+        uint32_t v = version < 9 ? version : 9;
         app->agildo_shell = wl_registry_bind(
             registry, name, &agildo_shell_v1_interface, v
         );
+        app->agildo_shell_version = v;
         agildo_shell_v1_add_listener(app->agildo_shell, &shell_listener, app);
     }
 }
@@ -396,17 +506,20 @@ static void write_fifo_cmd(const char *fifo_path, const char *cmd) {
 int main(int argc, char **argv) {
     const char *target_title = NULL;
     const char *fifo_path = NULL;
+    bool expect_denied = false;
 
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) {
             target_title = argv[++i];
         } else if (strcmp(argv[i], "--fifo") == 0 && i + 1 < argc) {
             fifo_path = argv[++i];
+        } else if (strcmp(argv[i], "--expect-denied") == 0) {
+            expect_denied = true;
         }
     }
 
-    if (target_title == NULL || fifo_path == NULL) {
-        fprintf(stderr, "Uso: %s --title <titulo> --fifo <caminho>\n", argv[0]);
+    if (!expect_denied && (target_title == NULL || fifo_path == NULL)) {
+        fprintf(stderr, "Uso: %s --title <titulo> --fifo <caminho> [--expect-denied]\n", argv[0]);
         return 1;
     }
 
@@ -422,11 +535,30 @@ int main(int argc, char **argv) {
     wl_display_roundtrip(app.display);
     wl_display_roundtrip(app.display);
 
+    if (expect_denied) {
+        int rc = (app.agildo_shell == NULL) ? 0 : 1;
+        if (rc != 0) {
+            fprintf(stderr, "ERRO: cliente nao autorizado conseguiu enxergar agildo_shell_v1!\n");
+            agildo_shell_v1_destroy(app.agildo_shell);
+        }
+        if (app.manager) zwlr_foreign_toplevel_manager_v1_destroy(app.manager);
+        if (app.seat) wl_seat_destroy(app.seat);
+        if (app.compositor) wl_compositor_destroy(app.compositor);
+        wl_registry_destroy(app.registry);
+        wl_display_disconnect(app.display);
+        return rc;
+    }
+
     if (app.manager == NULL || app.agildo_shell == NULL ||
-        app.seat == NULL || app.compositor == NULL) {
-        fprintf(stderr, "ERRO: globais Wayland ausentes no cliente de teste.\n");
+        app.seat == NULL || app.compositor == NULL || app.agildo_shell_version < 9) {
+        fprintf(stderr, "ERRO: globais Wayland ausentes ou versao < 9 no cliente de teste.\n");
         return 1;
     }
+
+    agildo_shell_v1_sync_foreign_mappings(app.agildo_shell);
+    agildo_shell_v1_set_thumbnails_active(app.agildo_shell, 0);
+    agildo_shell_v1_set_thumbnails_active(app.agildo_shell, 1);
+    wl_display_roundtrip(app.display);
 
     if (!app.has_focused || app.focused_id == 0 || app.focused_pid == 0 ||
         app.focused_app_id == NULL || strcmp(app.focused_app_id, "foot") != 0) {
@@ -497,6 +629,28 @@ int main(int argc, char **argv) {
             stderr,
             "ERRO: app_id esperado 'foot', obtido '%s'\n",
             target->app_id ? target->app_id : "(null)"
+        );
+        return 1;
+    }
+
+    uint32_t target_proxy_id = wl_proxy_get_id((struct wl_proxy *)target->handle);
+    bool found_mapping = false;
+    for (size_t i = 0; i < app.mapping_count; ++i) {
+        if (app.mappings[i].id == app.focused_id &&
+            app.mappings[i].foreign_object_id == target_proxy_id &&
+            app.mappings[i].pid == app.focused_pid) {
+            found_mapping = true;
+            break;
+        }
+    }
+    if (!found_mapping) {
+        fprintf(
+            stderr,
+            "ERRO: toplevel_foreign_mapping nao correspondeu para id=%u proxy=%u pid=%u (count=%zu)\n",
+            app.focused_id,
+            target_proxy_id,
+            app.focused_pid,
+            app.mapping_count
         );
         return 1;
     }

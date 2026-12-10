@@ -360,6 +360,20 @@ static void shell_keyboard_config_changed(
     (void)repeat_delay;
 }
 
+static void shell_toplevel_foreign_mapping(
+    void *data,
+    struct agildo_shell_v1 *shell,
+    uint32_t id,
+    uint32_t foreign_object_id,
+    uint32_t pid
+) {
+    (void)data;
+    (void)shell;
+    (void)id;
+    (void)foreign_object_id;
+    (void)pid;
+}
+
 static const struct agildo_shell_v1_listener agildo_shell_listener = {
     .dock_occlusion_changed = shell_dock_occlusion_changed,
     .focused_toplevel_changed = shell_focused_toplevel_changed,
@@ -371,6 +385,7 @@ static const struct agildo_shell_v1_listener agildo_shell_listener = {
     .cursor_config_changed = shell_cursor_config_changed,
     .pointer_config_changed = shell_pointer_config_changed,
     .keyboard_config_changed = shell_keyboard_config_changed,
+    .toplevel_foreign_mapping = shell_toplevel_foreign_mapping,
 };
 
 static void registry_global(

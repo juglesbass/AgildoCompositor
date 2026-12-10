@@ -57,16 +57,54 @@ if [[ "$SDDM_MODE" -eq 0 && ( -n "${WAYLAND_DISPLAY:-}" || -n "${DISPLAY:-}" ) ]
     exit 1
 fi
 
-COMPOSITOR_BIN="/home/agildo/AgildoCompositor/build/agildo-compositor"
-DOCK_BIN="/home/agildo/AgildoDockCpp_Wayland/build/agildodock"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
-if [[ ! -x "$COMPOSITOR_BIN" ]]; then
-    echo "[agildo] ERRO: Binário do compositor não encontrado ou não executável: $COMPOSITOR_BIN" >&2
+resolve_compositor_bin() {
+    if [[ -n "${AGILDO_COMPOSITOR_BIN:-}" ]] && [[ -x "${AGILDO_COMPOSITOR_BIN}" ]]; then
+        printf '%s\n' "${AGILDO_COMPOSITOR_BIN}"
+        return 0
+    fi
+    local repo_bin="${SCRIPT_DIR}/../build/agildo-compositor"
+    if [[ -x "$repo_bin" ]]; then
+        printf '%s\n' "$repo_bin"
+        return 0
+    fi
+    command -v agildo-compositor 2>/dev/null || return 1
+}
+
+resolve_dock_bin() {
+    if [[ -n "${AGILDO_DOCK_BIN:-}" ]] && [[ -x "${AGILDO_DOCK_BIN}" ]]; then
+        printf '%s\n' "${AGILDO_DOCK_BIN}"
+        return 0
+    fi
+    local path_bin=""
+    path_bin="$(command -v agildodock 2>/dev/null || true)"
+    if [[ -n "$path_bin" ]] && [[ -x "$path_bin" ]]; then
+        printf '%s\n' "$path_bin"
+        return 0
+    fi
+    local cand=""
+    for cand in \
+        "$HOME/.local/bin/agildodock" \
+        "$HOME/AgildoDockCpp_Wayland/build/agildodock"; do
+        if [[ -x "$cand" ]]; then
+            printf '%s\n' "$cand"
+            return 0
+        fi
+    done
+    return 1
+}
+
+COMPOSITOR_BIN="$(resolve_compositor_bin || true)"
+DOCK_BIN="$(resolve_dock_bin || true)"
+
+if [[ -z "$COMPOSITOR_BIN" ]] || [[ ! -x "$COMPOSITOR_BIN" ]]; then
+    echo "[agildo] ERRO: Binário do compositor não encontrado ou não executável." >&2
     exit 1
 fi
 
-if [[ ! -x "$DOCK_BIN" ]]; then
-    echo "[agildo] ERRO: Binário da AgildoDock não encontrado ou não executável: $DOCK_BIN" >&2
+if [[ -z "$DOCK_BIN" ]] || [[ ! -x "$DOCK_BIN" ]]; then
+    echo "[agildo] ERRO: Binário da AgildoDock não encontrado ou não executável." >&2
     exit 1
 fi
 
@@ -135,8 +173,19 @@ export QT_QPA_PLATFORMTHEME="kde"
 export MOZ_ENABLE_WAYLAND=1
 
 printf -v DOCK_QUOTED '%q' "$DOCK_BIN"
+USE_SYSTEMD_DOCK=0
+if [[ "$SDDM_MODE" -eq 1 ]] && [[ "$DOCK_BIN" == "/usr/bin/agildodock" ]] && \
+   command -v systemctl >/dev/null 2>&1 && \
+   systemctl --user cat agildo-dock.service >/dev/null 2>&1; then
+    USE_SYSTEMD_DOCK=1
+fi
+
 if [[ "$SDDM_MODE" -eq 1 ]]; then
-    STARTUP_CMD="dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME MOZ_ENABLE_WAYLAND AGILDO_WALLPAPER >/dev/null 2>&1 || true; exec $DOCK_QUOTED"
+    if [[ "$USE_SYSTEMD_DOCK" -eq 1 ]]; then
+        STARTUP_CMD="dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME MOZ_ENABLE_WAYLAND AGILDO_WALLPAPER >/dev/null 2>&1 || true; systemctl --user restart agildo-dock.service"
+    else
+        STARTUP_CMD="dbus-update-activation-environment --systemd WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE QT_QPA_PLATFORM QT_QPA_PLATFORMTHEME MOZ_ENABLE_WAYLAND AGILDO_WALLPAPER >/dev/null 2>&1 || true; exec $DOCK_QUOTED"
+    fi
 else
     STARTUP_CMD="exec $DOCK_QUOTED"
 fi
@@ -155,5 +204,12 @@ else
 fi
 echo "[agildo] Log salvo em: $LOG_FILE"
 echo "[agildo] Atalhos: Alt+Enter (terminal) | Alt+Shift+Q (sair) | Ctrl+Alt+F1/F2 (voltar ao Plasma/SDDM)"
+
+if [[ "$USE_SYSTEMD_DOCK" -eq 1 ]]; then
+    "$COMPOSITOR_BIN" -d "${SCALE_ARGS[@]}" "${WALLPAPER_ARGS[@]}" -s "$STARTUP_CMD" >"$LOG_FILE" 2>&1
+    rc=$?
+    systemctl --user stop agildo-dock.service >/dev/null 2>&1 || true
+    exit "$rc"
+fi
 
 exec "$COMPOSITOR_BIN" -d "${SCALE_ARGS[@]}" "${WALLPAPER_ARGS[@]}" -s "$STARTUP_CMD" >"$LOG_FILE" 2>&1

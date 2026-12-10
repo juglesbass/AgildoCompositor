@@ -158,7 +158,18 @@ add_custom_command(
 )
 
 add_library(agildo_wlr_bridge STATIC
-    src/wlr_bridge.c
+    src/bridge/config.c
+    src/bridge/workspace.c
+    src/bridge/animations.c
+    src/bridge/input.c
+    src/bridge/output.c
+    src/bridge/layer_shell.c
+    src/bridge/reveal.c
+    src/bridge/blur.c
+    src/bridge/toplevel.c
+    src/bridge/xwayland.c
+    src/bridge/protocols.c
+    src/bridge/backend.c
     src/blur_gles2.c
     "${LAYER_SHELL_PROTOCOL_H}"
     "${AGILDO_SHELL_SERVER_H}"
@@ -173,6 +184,7 @@ target_include_directories(agildo_wlr_bridge
     PUBLIC
         ${CMAKE_CURRENT_SOURCE_DIR}/include
     PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/bridge
         ${CMAKE_CURRENT_BINARY_DIR}
 )
 
@@ -384,6 +396,9 @@ install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/scripts/start-agildo-tty.sh"
 )
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/agildo.desktop"
     DESTINATION "${CMAKE_INSTALL_DATAROOTDIR}/wayland-sessions"
+)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/packaging/agildo-dock.service"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/systemd/user"
 )
 
 option(AGILDO_BUILD_SETTINGS "Build native agildo-settings Qt6/QML application" ON)

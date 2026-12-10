@@ -23,7 +23,7 @@
     DEALINGS IN THE SOFTWARE.
   </copyright>
 
-  <interface name="agildo_shell_v1" version="8">
+  <interface name="agildo_shell_v1" version="9">
     <description summary="Private shell integration protocol between AgildoCompositor and AgildoDock">
       Provides dock geometry registration, real-time occlusion notifications,
       and active toplevel metadata push for the macOS-style dock and top bar.
@@ -250,6 +250,32 @@
       <arg name="variant" type="string"/>
       <arg name="repeat_rate" type="uint"/>
       <arg name="repeat_delay" type="uint"/>
+    </event>
+
+    <request name="set_thumbnails_active" since="9">
+      <description summary="Enable or pause periodic live thumbnail updates for minimized windows">
+        Controls whether the compositor sends periodic frame_done ticks to minimized
+        windows to refresh live thumbnails (1=active, 0=paused). Initial snapshot capture
+        on minimize remains active. Defaults to active (1) on bind.
+      </description>
+      <arg name="active" type="uint"/>
+    </request>
+
+    <request name="sync_foreign_mappings" since="9">
+      <description summary="Request exact id-to-foreign_toplevel_handle mappings for all mapped windows">
+        Emits toplevel_foreign_mapping for each mapped Wayland and XWayland toplevel
+        that has a zwlr_foreign_toplevel_handle_v1 resource owned by the calling client.
+      </description>
+    </request>
+
+    <event name="toplevel_foreign_mapping" since="9">
+      <description summary="Exact mapping between compositor toplevel id and client foreign handle object id">
+        Provides the compositor toplevel id, client wl_proxy object id for the corresponding
+        zwlr_foreign_toplevel_handle_v1, and client/window PID.
+      </description>
+      <arg name="id" type="uint"/>
+      <arg name="foreign_object_id" type="uint"/>
+      <arg name="pid" type="uint"/>
     </event>
   </interface>
 </protocol>

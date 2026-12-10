@@ -1,0 +1,14 @@
+[Unit]
+Description=AgildoDock Wayland Shell
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/agildodock
+Restart=on-failure
+RestartSec=1
+Slice=app.slice
+
+[Install]
+WantedBy=graphical-session.target

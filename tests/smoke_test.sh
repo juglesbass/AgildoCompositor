@@ -81,11 +81,11 @@ fi
 
 echo "[smoke] Iniciando compositor em modo ${MODE}..."
 if [[ "$MODE" == "headless" ]]; then
-    AGILDO_ALLOW_SETTINGS_TEST=1 AGILDO_SCALE=1.0 XDG_CONFIG_HOME="${TMP_DIR}/config" XDG_STATE_HOME="${TMP_DIR}/state" WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 \
+    AGILDO_ALLOW_SETTINGS_TEST=1 AGILDO_ALLOW_SHELL_TEST=1 AGILDO_SCALE=1.0 XDG_CONFIG_HOME="${TMP_DIR}/config" XDG_STATE_HOME="${TMP_DIR}/state" WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 \
         timeout -k 2 35s "$BIN" -d --wallpaper "$WALLPAPER_ARG" --control-fifo "$FIFO" -s "true" >"$LOG" 2>&1 &
     COMP_PID=$!
 else
-    AGILDO_ALLOW_SETTINGS_TEST=1 AGILDO_SCALE=1.0 XDG_CONFIG_HOME="${TMP_DIR}/config" XDG_STATE_HOME="${TMP_DIR}/state" \
+    AGILDO_ALLOW_SETTINGS_TEST=1 AGILDO_ALLOW_SHELL_TEST=1 AGILDO_SCALE=1.0 XDG_CONFIG_HOME="${TMP_DIR}/config" XDG_STATE_HOME="${TMP_DIR}/state" \
         timeout -k 2 35s "$BIN" -d --wallpaper "$WALLPAPER_ARG" --control-fifo "$FIFO" -s "true" >"$LOG" 2>&1 &
     COMP_PID=$!
 fi
@@ -128,8 +128,7 @@ for iface in \
     zwlr_screencopy_manager_v1 \
     zwlr_export_dmabuf_manager_v1 \
     ext_image_copy_capture_manager_v1 \
-    ext_output_image_capture_source_manager_v1 \
-    agildo_shell_v1; do
+    ext_output_image_capture_source_manager_v1; do
     if ! printf '%s\n' "$WINFO" | grep -q "interface: '${iface}'"; then
         echo "ERRO: Global Wayland ausente: ${iface}" >&2
         printf '%s\n' "$WINFO" >&2
@@ -140,7 +139,11 @@ if printf '%s\n' "$WINFO" | grep -q "interface: 'agildo_settings_v1'"; then
     echo "ERRO: Global restrito agildo_settings_v1 vazou para wayland-info!" >&2
     exit 1
 fi
-echo "[smoke] PASS: Globais Fase 2 expostos (layer_shell, foreign_toplevel, output_manager, xdg_output) + ACL ocultou agildo_settings_v1"
+if printf '%s\n' "$WINFO" | grep -q "interface: 'agildo_shell_v1'"; then
+    echo "ERRO: Global restrito agildo_shell_v1 vazou para wayland-info!" >&2
+    exit 1
+fi
+echo "[smoke] PASS: Globais Fase 2 expostos (layer_shell, foreign_toplevel, output_manager, xdg_output) + ACL ocultou agildo_settings_v1 e agildo_shell_v1"
 
 # Fase 5B: valida inicializacao do XWayland e ativacao sob demanda com xdpyinfo
 wait_for_log '\[agildo:xwayland\] initialized DISPLAY=:' 30
@@ -265,9 +268,14 @@ wait_for_log '\[agildo:scanout\] output=.* fullscreen_direct=0' 40
 echo "[smoke] PASS: Fullscreen direct scanout (fullscreen_tree) e restauracao OK"
 step_pause
 
-# 3b. Protocolo agildo_shell_v1 (foco, colisao fisica, oclusao) + minimizar/restaurar com animacao
+# 3b. Protocolo agildo_shell_v1 (ACL, v9 mappings, foco, colisao fisica, oclusao) + minimizar/restaurar com animacao
+ROGUE_SHELL="${TMP_DIR}/rogue-shell-client"
+cp "$FOREIGN_TEST" "$ROGUE_SHELL"
+chmod +x "$ROGUE_SHELL"
+WAYLAND_DISPLAY="$SOCKET_NAME" timeout 5s "$ROGUE_SHELL" --expect-denied
 WAYLAND_DISPLAY="$SOCKET_NAME" timeout 15s "$FOREIGN_TEST" --title AgildoTest2 --fifo "$FIFO"
 wait_for_log '\[agildo:shell\] bind agildo_shell_v1' 20
+wait_for_log '\[agildo:shell\] last client disconnected; dock_geom cleared' 20
 wait_for_log '\[agildo:shell\] focused id=2 pid=[1-9][0-9]* app_id=.foot.' 20
 wait_for_log '\[agildo:shell\] set_dock_geometry layout=\(0,660 1280x60\) edge=0 mode=0' 20
 wait_for_log '\[agildo:collision\] id=2 clamped=\(100,650\)' 20

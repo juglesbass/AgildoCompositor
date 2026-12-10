@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=AgildoCompositor
 Comment=Compositor Wayland autoral estilo macOS com AgildoDock
-Exec=/home/agildo/AgildoCompositor/scripts/start-agildo-tty.sh --sddm
+Exec=agildo-session --sddm
 Type=Application
 DesktopNames=agildo
